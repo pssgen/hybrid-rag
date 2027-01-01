@@ -148,8 +148,15 @@ def find_conflicts(claims, pool, question, model):
                 # the entailment model calls any two different facts contradictory, so both must be about the same named thing
                 if same_place or sim[i][j] < 0.72 or not subj & (_subjects(p) | _subjects(h["title"])):
                     continue
-                # section names help only when the sentence does not name its subject itself
-                x, y = (c["quote"], h["text"][a:b]) if _subjects(c["quote"]) & _subjects(h["text"][a:b]) else (texts[i], p)
+                # section names help only when the sentences do not share a named subject themselves
+                q2 = h["text"][a:b]
+                named = set(entities_in(c["quote"])) & set(entities_in(q2))
+                # a shared first word ('Hardware is covered...') is weaker: sections about different versions rule it out
+                # then the sentences may differ only in the disputed value, not in what they talk about
+                named = named or (_subjects(c["quote"]) & _subjects(q2) if numbers(_label(texts[i])) == numbers(_label(p)) and _same_words(c["quote"], q2) else set())
+                if not named and not (_same_section(texts[i], p) and _same_words(c["quote"], q2)):
+                    continue
+                x, y = (c["quote"], h["text"][a:b]) if named else (texts[i], p)
                 pairs += [(y, x), (x, y)]
                 meta.append((c, h, a, b, float(sim[i][j])))
         res, out = nli(pairs), []
@@ -164,6 +171,20 @@ def find_conflicts(claims, pool, question, model):
 
 def _subjects(t):
     return set(entities_in("x " + t)) | {x.lower() for x in codes(t)}
+
+
+def _label(t):
+    return t.split(": ", 1)[0].lower()
+
+
+def _same_section(a, b):
+    """'Version 7.2: Released on ...' and 'Version 7.1: Released on ...' are about different things."""
+    x, y = _label(a), _label(b)
+    return bool(content_terms(x) & content_terms(y)) and numbers(x) == numbers(y)
+
+
+def _same_words(a, b):
+    return len({t for t in content_terms(a) ^ content_terms(b) if not any(ch.isdigit() for ch in t) and t not in WORDS}) <= 2
 
 
 def _comparable(a, b):

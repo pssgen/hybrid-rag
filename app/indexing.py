@@ -10,7 +10,7 @@ import uuid
 
 from neo4j.exceptions import ClientError
 
-from .chunking import chunk_document
+from .chunking import choose_strategy, chunk_document
 from .db import run, write_tx
 from .entities import document_entities, kind_of
 from .extraction.model import Block, Extracted
@@ -130,7 +130,9 @@ def index_document(doc_id, cfg: ChunkConfig):
     row = run("MATCH (d:Document {id:$id}) RETURN d.title AS title, d.collection AS col", id=doc_id)[0]
     doc = load_doc(doc_id)
     with span("chunk", "chunking", strategy=cfg.strategy, profile=pid) as s:
+        name, _, why = choose_strategy(doc) if cfg.strategy == "auto" else (cfg.strategy, {}, "it was set by hand")
         chunks = chunk_document(doc, cfg)
+        s.set(chosen=name)
         s.set(chunks=len(chunks), mean_tokens=round(sum(c.tokens for c in chunks) / max(len(chunks), 1)))
     live = [i for i, c in enumerate(chunks) if c.indexed]
     with span("embed", "embedding", model=cfg.embed_model, count=len(live)):
@@ -163,7 +165,7 @@ def index_document(doc_id, cfg: ChunkConfig):
                 t.run("UNWIND $r AS r MATCH (c:Chunk {id:r.id}), (b:Table {id:r.table}) MERGE (c)-[:FROM_TABLE]->(b)", r=[x for x in part if x["table"]]).consume()
             write_tx(tx)
         # written last: its absence marks an interrupted run, which is then redone
-        run("MATCH (d:Document {id:$d}), (p:Profile {id:$p}) MERGE (d)-[x:INDEXED_IN]->(p) SET x.chunks=$n, x.at=datetime()", d=doc_id, p=pid, n=len(rows))
+        run("MATCH (d:Document {id:$d}), (p:Profile {id:$p}) MERGE (d)-[x:INDEXED_IN]->(p) SET x.chunks=$n, x.at=datetime(), x.strategy=$s, x.reason=$w", d=doc_id, p=pid, n=len(rows), s=name, w=why)
     return {"profile": pid, "chunks": len(rows)}
 
 
@@ -202,6 +204,11 @@ def delete_document(doc_id):
     def tx(t):
         t.run("""MATCH (:Document {id:$id})-[:HAS_CHUNK]->(:Chunk)-[:MENTIONS]->(:Entity)-[x:RELATED]-() WITH DISTINCT x WHERE $id IN x.docs
                  SET x.docs=[i IN x.docs WHERE i <> $id] WITH x WHERE size(x.docs)=0 DELETE x""", id=doc_id).consume()
+        # its text also lives in claims, stored traces, evaluation traces and job history
+        t.run("MATCH (:Document {id:$id})-[:HAS_CHUNK]->(:Chunk)<-[:CITES]-(k:Claim) DETACH DELETE k", id=doc_id).consume()
+        t.run("MATCH (:Document {id:$id})-[:HAS_CHUNK]->(:Chunk)<-[:RETRIEVED]-(r:RetrievalRun) SET r.answer='[document deleted]'", id=doc_id).consume()
+        t.run("MATCH (t:Trace) WHERE t.detail CONTAINS $id DETACH DELETE t", id=doc_id).consume()
+        t.run("MATCH (j:Job {doc:$id}) WHERE j.status IN ['done','failed'] OPTIONAL MATCH (t:Trace {id:j.trace_id}) DETACH DELETE j, t", id=doc_id).consume()
         t.run("MATCH (d:Document {id:$id})-[:HAS_CHUNK|HAS_PAGE|HAS_SECTION|HAS_TABLE|HAS_IMAGE]->(n) DETACH DELETE n", id=doc_id).consume()
         t.run("MATCH (d:Document {id:$id}) OPTIONAL MATCH (d)-[:HAS_FILE]->(f) DETACH DELETE d WITH f WHERE f IS NOT NULL AND NOT (f)<-[:HAS_FILE]-() DETACH DELETE f", id=doc_id).consume()
         t.run("MATCH (e:Entity) WHERE NOT (e)<-[:MENTIONS]-() DETACH DELETE e").consume()

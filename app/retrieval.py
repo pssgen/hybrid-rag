@@ -15,8 +15,8 @@ EXACT_SCAN = 8000
 class Scope:
     """Resolved metadata filters. Applied inside the search, not after it, so filtered searches keep full recall."""
 
-    def __init__(self, f, pid):
-        self.pid, self.pages = pid, (f.page_from, f.page_to)
+    def __init__(self, f, pid, tables_only=False):
+        self.pid, self.pages, self.tables_only = pid, (f.page_from, f.page_to), tables_only
         self.docs = self.lucene = None
         if f.documents or f.types or f.collection:
             self.docs = [r["id"] for r in run("""MATCH (d:Document {status:'ready'}) WHERE ($c IS NULL OR d.collection=$c) AND (size($d)=0 OR d.id IN $d) AND (size($t)=0 OR d.type IN $t)
@@ -30,6 +30,8 @@ class Scope:
             w.append(f"{var}.page_end >= $p0")
         if self.pages[1]:
             w.append(f"{var}.page <= $p1")
+        if self.tables_only:
+            w.append(f"{var}.kind STARTS WITH 'table'")
         return " AND ".join(w)
 
     @property

@@ -107,7 +107,7 @@ def expansion_terms(q, texts, n=4):
 
 
 TYPES = [(r"^who\b|\bwhose\b|which person", "person"), (r"^when\b|what (?:date|year|day|month)", "date"),
-         (r"\b(price|cost|how much money|salary|budget|revenue|fee)\b", "amount"), (r"^how (?:many|much|long|fast|far|old|heavy|often|big|large|high)\b", "number")]
+         (r"\b(price|cost|how much money|salary|budget|revenue|fee)\b", "amount"), (r"^how (?:many|much|long|fast|far|old|heavy|often|big|large|high|quickly|soon|tall|wide|deep)\b", "number")]
 
 
 OPEN = re.compile(r"^(?:how (?!many|much|long|fast|far|old|heavy|often|big|large|high|quickly|soon|tall|wide|deep)|why\b|explain\b|describe\b|tell\b|summari[sz]e\b|what caused\b|what happen)", re.I)

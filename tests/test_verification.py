@@ -74,6 +74,19 @@ def test_conflict_between_long_sentences_under_different_headings():
     assert find_conflicts(claims, [a, b], "What is the payload of the HX-200?", MODEL)
 
 
+def test_different_versions_do_not_conflict():
+    a, b = hit("1", "Released on 4 March 2025.", "Version 7.2", "Notes"), hit("2", "Released on 14 January 2025.", "Version 7.1", "Notes")
+    claims = verify([{"text": a["text"], "source": 1, "quote": a["text"]}], [a, b], "", 0.5)
+    assert not find_conflicts(claims, [a, b], "When was version 7.2 released?", MODEL)
+
+
+def test_rules_for_different_machines_do_not_conflict():
+    a = hit("1", "Nobody may stand within 5 metres while the drone is moving.", "Safety", "Drones")
+    b = hit("2", "Nobody may stand within 6 metres while the cleaning robot is moving.", "Safety", "Cleaning")
+    claims = verify([{"text": a["text"], "source": 1, "quote": a["text"]}], [a, b], "", 0.5)
+    assert not find_conflicts(claims, [a, b], "How far away must people stand?", MODEL)
+
+
 def test_unknown_identifier_means_insufficient_evidence():
     s = sufficiency("What caused INC-9999?", [hit("1", "INC-4471 was caused by a stale map.", rerank=5.0)], 9.0)
     assert not s["sufficient"] and s["missing_identifiers"] == ["INC-9999"]
@@ -113,5 +126,5 @@ def test_secrets_never_reach_the_logs():
     import logging
     assert redact({"api_key": "s", "Password": "p", "tokens": 3}) == {"api_key": "[redacted]", "Password": "[redacted]", "tokens": 3}
     r = logging.LogRecord("rag", 20, "", 0, "x", (), None)
-    r.fields, r.component = {"claude_api_key": "sk-123"}, "c"
+    r.fields, r.component = {"model_api_key": "sk-123"}, "c"
     assert "sk-123" not in JsonFormatter().format(r)

@@ -43,11 +43,11 @@ class Retrieval:
             for h in hits:
                 self.chunks.setdefault(h["id"], h)
 
-    def _rank(self, question, reason):
+    def _rank(self, question, reason, pool=None):
         """Fuse all lists so far, rerank against `question`, and keep the best score a passage ever got."""
         fused = rt.fuse(self.lists, self.cfg)
         before = {h["id"]: i for i, h in enumerate(fused, 1)}
-        ranked = rr.rerank(question, fused, self.cfg)
+        ranked = rr.rerank(question, fused, self.cfg.model_copy(update={"rerank_pool": min(pool or 100, self.cfg.rerank_pool)}))
         self.rounds.append({"reason": reason, "question": question, "fused": [
             {"id": h["id"], "rank": before[h["id"]], "score": round(h["score"], 5), "ranks": h["ranks"]} for h in sorted(ranked, key=lambda h: before[h["id"]])],
             "reranked": [{"id": h["id"], "rank": i, "was": before[h["id"]], "score": round(h["rerank"], 3) if "rerank" in h else None} for i, h in enumerate(ranked, 1)]})
@@ -64,11 +64,12 @@ class Retrieval:
             inner, template = step
             with span("hop", "retrieval", number=len(self.hops) + 1) as s:
                 self._search(inner, "sub-question", 0.8, self.cfg.depth, scope)
-                ranked = self._rank(inner, "first hop")
+                ranked = self._rank(inner, "first hop", 10)
                 found = gen.read_spans(inner, ranked[:4], 4)
                 good = bool(found) and found[0]["margin"] > 0
                 how = "stated"
-                if not good and (guess := self._infer_link(inner, template, ranked[:3], scope)):
+                # a hesitant reading ('Warehouse Collision' as the customer) is tested against the names in the passage
+                if (not good or found[0]["margin"] < 8) and (guess := self._infer_link(inner, template, ranked[:3], scope)):
                     found, good, how = [guess], True, "inferred"
                 s.set(resolved=good, how=how if good else None)
                 self.hops.append({"question": inner, "answer": found[0]["answer"] if good else None, "margin": round(found[0]["margin"], 2) if found else None,
@@ -98,7 +99,8 @@ class Retrieval:
                 if spans and spans[0]["margin"] > 5 and (best is None or spans[0]["margin"] > best["link_margin"]):
                     sent = next((x for x in sentences(h["text"]) if name in x), h["text"])
                     best = {"answer": name, "margin": 0.0, "link_margin": spans[0]["margin"], "source": i, "sentence": sent}
-            break
+            if best:
+                break
         return best
 
     def execute(self):
@@ -109,9 +111,19 @@ class Retrieval:
             entities = [e["name"] for e in rt.query_entities(self.q)]
             s.set(parts=len(parts), entities=len(entities), rewritten=self.q != self.original)
         self._search(self.q, "rewritten" if self.q != self.original else "original", 1.0, cfg.depth, scope)
+        if cfg.tables_first:
+            only = rt.Scope(cfg.filters, self.pid, tables_only=True)
+            entry = {"text": self.q, "kind": "tables only", "weight": 1.0, "results": {}}
+            self.queries.append(entry)
+            for m in [m for m in cfg.methods if m in ("vector", "bm25")]:
+                hits = rt.search(m, self.q, 8, only, self.model)
+                self.lists.append((m, 1.0, hits))
+                entry["results"][m] = [{"id": h["id"], "rank": i, "score": round(h["score"], 4)} for i, h in enumerate(hits, 1)]
+                for h in hits:
+                    self.chunks.setdefault(h["id"], h)
         for p in parts:
             self._search(p, "sub-question", 0.7, cfg.depth, scope)
-        if cfg.llm_rewrite:
+        if cfg.llm_rewrite and self.st.provider:
             with span("rewrite_query", "query"):
                 for p in gen.llm_rewrites(self.st, self.q):
                     self._search(p, "llm rewrite", 0.6, cfg.depth, scope)
@@ -166,7 +178,7 @@ class Retrieval:
     def _context(self, ranked):
         cfg = self.cfg
         with span("build_context", "context") as s:
-            big = rt.expand_to_parents(ranked) if self.st.chunking.strategy in ("parent_child", "hierarchical") else ranked
+            big = rt.expand_to_parents(ranked) if self.st.chunking.strategy in ("auto", "parent_child", "hierarchical") else ranked
             uniq, self.dropped = rr.deduplicate(big, cfg.dedup)
             uniq = rr.diversify(uniq, cfg.mmr, cfg.top_k, self.model)
             out, used = [], 0
@@ -248,7 +260,7 @@ def answer_question(r: Retrieval, provider):
             pieces = []
             if qy.is_open(q) and r.sufficiency["coverage"] >= 0.3:
                 claims = gen.explain(q, r.ctx)
-            for part in [] if claims else r.parts or [q]:
+            for part in [] if qy.is_open(q) else r.parts or [q]:
                 sp = gen.read_spans(part, r.ctx, cfg.top_k) if r.parts else r.spans
                 a, cl = gen.extractive(part, r.ctx, sp)
                 if a:
@@ -263,7 +275,7 @@ def answer_question(r: Retrieval, provider):
                 if s and s not in {c["quote"] for c in claims}:
                     claims.insert(0, {"text": s, "source": src, "quote": s, "span": hop["answer"]})
         else:
-            claims = gen.llm_answer(st, r.q, r.ctx, provider)
+            claims = gen.llm_answer(st, r.q, r.ctx)
         if not table and claims:
             claims = ver.verify(claims, r.ctx, r.q, st.verify_entailment)
     rejected += [c for c in claims if c["status"] != "verified"]
@@ -310,24 +322,46 @@ def check_index(st):
     return len(missing_documents(pid))
 
 
-def ask(question, cfg=None, provider=None, previous=None, save=True, st=None, only_search=False):
-    """Yields ('retrieval', ...), then ('answer', ...)."""
+def ask(question, cfg=None, provider=None, previous=None, save=True, st=None, only_search=False, orchestrate=None):
+    """Yields ('retrieval', ...), then ('answer', ...). provider: 'extractive' forces quoting; otherwise the configured model is used."""
+    from . import orchestrator as orc
     st = st or get_settings()
-    cfg, provider = cfg or st.retrieval, provider or st.provider
+    cfg = cfg or st.retrieval
+    provider = "extractive" if provider == "extractive" or not st.provider else "model"
     with trace("question" if save else "evaluation_question", question) as t:
-        r = Retrieval(question, st, cfg, previous).execute()
-        yield "retrieval", {"trace_id": t.id, "question": r.q, "rewritten": r.q != r.original, "entities": t.detail["entities"], "hops": r.hops, "sufficiency": r.sufficiency,
-                            "hits": [source_view(h, i) for i, h in enumerate(r.ctx, 1)]}
-        if only_search:
-            return
-        res = answer_question(r, provider)
-        t.detail["answer"] = {k: res[k] for k in ("answerable", "answer", "reason", "claims", "rejected", "conflicts", "confidence", "features", "method", "provider", "notes")}
-        # the table step may have pulled one more passage into the evidence
-        t.detail["context"] = [_brief(h, text=h["text"], matched=h.get("matched_id")) for h in r.ctx]
+        if only_search or not (st.orchestrate if orchestrate is None else orchestrate):
+            r = Retrieval(question, st, cfg, previous).execute()
+            yield "retrieval", _found(t, r)
+            if only_search:
+                return
+            res = answer_question(r, provider)
+            t.detail["attempts"] = []
+        else:
+            run_ = orc.Orchestrator(question, st, cfg, provider, previous)
+            for stage in run_.steps():
+                yield "progress", stage
+            r, res = run_.best
+            yield "retrieval", _found(t, r)
+        finish(t, r, res)
         if save:
             with span("save_provenance", "graph"):
                 _save(t.id, r, res)
         yield "answer", {**res, "trace_id": t.id, "hits": [source_view(h, i) for i, h in enumerate(r.ctx, 1)]}
+
+
+def _found(t, r):
+    return {"trace_id": t.id, "question": r.q, "rewritten": r.q != r.original, "entities": t.detail["entities"], "hops": r.hops, "sufficiency": r.sufficiency,
+            "hits": [source_view(h, i) for i, h in enumerate(r.ctx, 1)]}
+
+
+def finish(t, r, res):
+    """Put the chosen attempt into the trace and write the account of what was done."""
+    from .account import account
+    t.detail["answer"] = {k: res[k] for k in ("answerable", "answer", "reason", "claims", "rejected", "conflicts", "confidence", "features", "method", "provider", "notes")}
+    # the table step may have pulled one more passage into the evidence
+    t.detail["context"] = [_brief(h, text=h["text"], matched=h.get("matched_id")) for h in r.ctx]
+    with span("write_account", "pipeline"):
+        res["account"] = t.detail["account"] = account(t, r, res)
 
 
 def _save(tid, r, res):

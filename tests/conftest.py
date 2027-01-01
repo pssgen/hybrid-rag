@@ -4,6 +4,8 @@ import os
 os.environ["NEO4J_URI"] = os.getenv("TEST_NEO4J_URI", "bolt://127.0.0.1:17687")
 os.environ["NEO4J_PASSWORD"] = os.getenv("TEST_NEO4J_PASSWORD", "hybridrag-test")
 
+os.environ["RAG_KEYSTORE"] = "memory"  # tests never touch the real credential store
+
 import pytest  # noqa: E402
 
 

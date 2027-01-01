@@ -21,6 +21,7 @@ def _load_dotenv():
 _load_dotenv()
 
 STRATEGIES = {
+    "auto": "Looks at each document and picks the method that suits it: sections, tables, code, slides or long text.",
     "structure": "Packs blocks inside their section and never splits a table row. Good default.",
     "fixed": "Cuts every N characters, ignoring meaning.",
     "recursive": "Cuts at the largest separator that fits: paragraph, line, sentence, word.",
@@ -47,7 +48,7 @@ class Strict(BaseModel):
 
 
 class ChunkConfig(Strict):
-    strategy: Literal[tuple(STRATEGIES)] = "structure"
+    strategy: Literal[tuple(STRATEGIES)] = "auto"
     size: int = Field(180, ge=20, le=2000, description="Tokens, or characters for fixed and recursive")
     overlap: int = Field(30, ge=0, le=500)
     parent_size: int = Field(450, ge=50, le=2000)
@@ -94,6 +95,7 @@ class RetrievalConfig(Strict):
     llm_rewrite: bool = False
     dedup: float = Field(0.85, ge=0.3, le=1.0, description="Drop a passage this similar (word overlap) to a better one")
     mmr: float = Field(0.0, ge=0, le=1, description="0 ranks by relevance only, higher favours diversity")
+    tables_first: bool = Field(False, description="Also search tables on their own, so that they are not crowded out by text")
     top_k: int = Field(6, ge=1, le=50)
     context_tokens: int = Field(1100, ge=100, le=12000)
     filters: Filters = Filters()
@@ -110,10 +112,11 @@ class RetrievalConfig(Strict):
 class AppSettings(Strict):
     chunking: ChunkConfig = ChunkConfig()
     retrieval: RetrievalConfig = RetrievalConfig()
-    provider: Literal["extractive", "ollama", "claude"] = "extractive"
+    orchestrate: bool = Field(True, description="Choose the search strategy for each question automatically")
+    provider: str = Field("", description="Model provider; empty means quoting the sources without a language model")
+    model: str = Field("", max_length=200)
+    base_url: str = Field("", max_length=300, description="Only for custom OpenAI-compatible endpoints")
     ollama_url: str = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
-    ollama_model: str = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
-    claude_model: str = os.getenv("CLAUDE_MODEL", "claude-opus-5-6")
     vision_model: str = Field(os.getenv("VISION_MODEL", ""), description="Ollama vision model for image descriptions; empty turns them off")
     ocr: Literal["auto", "always", "off"] = "auto"
     ocr_dpi: int = Field(200, ge=100, le=400)
@@ -124,6 +127,14 @@ class AppSettings(Strict):
     def _check(self):
         if not self.ollama_url.startswith(("http://", "https://")):
             raise ValueError("ollama_url must start with http:// or https://")
+        if self.provider:
+            from .providers import PROVIDERS
+            if self.provider not in PROVIDERS:
+                raise ValueError("unknown provider")
+            if not self.model:
+                raise ValueError("choose a model")
+            if self.provider == "custom" and not self.base_url.startswith(("http://", "https://")):
+                raise ValueError("the endpoint address must start with http:// or https://")
         return self
 
 

@@ -247,8 +247,34 @@ def _range(d, a, b):
     return bisect_right(d.be, a), max(bisect_left(d.bs, b), bisect_right(d.be, a))
 
 
+def choose_strategy(doc, d=None):
+    """(strategy, overrides, reason) for one document, from what it is made of."""
+    d = d or _Doc(doc)
+    size = {}
+    for b in doc.blocks:
+        size[b.kind] = size.get(b.kind, 0) + len(b.text)
+    total = sum(size.values()) or 1
+    heads = [b for b in doc.blocks if b.kind == "heading"]
+    tokens, pages = len(d.ts), {b.page for b in doc.blocks if b.page}
+    if size.get("code", 0) / total > 0.5:
+        return "code", {}, "it is mostly source code, so functions and classes stay whole"
+    if size.get("table", 0) / total > 0.5:
+        return "table", {}, "it is mostly tables, so rows stay whole and keep their headers"
+    if doc.meta.get("type") in ("pptx", "ppt") and pages and tokens / len(pages) < 250:
+        return "page", {}, "it is a slide deck with little text per slide, so each slide stays together"
+    if heads and tokens / len(heads) <= 500:
+        return "structure", {}, f"it has clear sections ({len(heads)} headings)"
+    if tokens > 1200:
+        return "parent_child", {"size": 110, "overlap": 0, "parent_size": 420}, "it is long text with few headings, so small passages are searched and read with their surroundings"
+    return "structure", {}, "it is short"
+
+
 def chunk_document(doc, cfg: ChunkConfig):
-    d, n, st = _Doc(doc), len(doc.text), cfg.strategy
+    d, n = _Doc(doc), len(doc.text)
+    if cfg.strategy == "auto":
+        name, over, _ = choose_strategy(doc, d)
+        cfg = cfg.model_copy(update={"strategy": name, **over})
+    st = cfg.strategy
     spans = lambda xs: [Chunk(a, b) for a, b in xs]
     if st == "fixed":
         step = cfg.size - cfg.overlap

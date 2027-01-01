@@ -15,15 +15,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import evaluate as ev, indexing as ix, jobs, observability as obs, pipeline
+from . import evaluate as ev, indexing as ix, jobs, observability as obs, pipeline, providers
 from .chunking import chunk_document
 from .db import init_schema, ping, run
 from .extraction import SUPPORTED, ExtractionError, expand_zip
-from .generation import LLMError
+from .providers import LLMError
 from .settings import EMBED_MODELS, METHODS, RERANK_MODELS, ROOT, STRATEGIES, AppSettings, ChunkConfig, Filters, RetrievalConfig, get_settings, save_settings
 
 MAX_BYTES = int(os.getenv("MAX_UPLOAD_MB", "100")) * 1_000_000
-KEY_SET_HERE = {"claude": False}
 
 
 @asynccontextmanager
@@ -31,9 +30,9 @@ async def lifespan(_):
     obs.setup_logging()
     init_schema()
     moved = ix.migrate_phase1()
-    ix.ensure_profile(get_settings().chunking)
-    if moved:
-        jobs.enqueue("reindex", "Index documents from the first version")
+    missing = ix.missing_documents(ix.ensure_profile(get_settings().chunking))
+    if (moved or missing) and not run("MATCH (j:Job {kind:'reindex'}) WHERE j.status IN ['queued','running'] RETURN 1 AS x LIMIT 1"):
+        jobs.enqueue("reindex", "Updating the search index")
     jobs.start()
     obs.log("started")
     yield
@@ -104,7 +103,8 @@ def options():
 def documents(collection: str | None = None):
     return run("""MATCH (d:Document) WHERE $c IS NULL OR d.collection=$c RETURN d.id AS id, d.title AS title, d.filename AS filename, d.collection AS collection, d.type AS type, d.pages AS pages,
                   d.characters AS characters, d.warnings AS warnings, toString(d.created) AS created, COUNT {(d)-[:HAS_TABLE]->()} AS tables, COUNT {(d)-[:HAS_IMAGE]->()} AS images,
-                  COUNT {(d)-[:HAS_CHUNK]->(c:Chunk) WHERE c.profile=$p} AS chunks, EXISTS {(d)-[:HAS_FILE]->()} AS has_file ORDER BY d.created DESC, d.title""", c=collection, p=ix.profile_id(get_settings().chunking))
+                  COUNT {(d)-[:HAS_CHUNK]->(c:Chunk) WHERE c.profile=$p} AS chunks,
+                  [(d)-[x:INDEXED_IN]->(:Profile {id:$p}) | x{.strategy, .reason}][0] AS chunking, EXISTS {(d)-[:HAS_FILE]->()} AS has_file ORDER BY d.created DESC, d.title""", c=collection, p=ix.profile_id(get_settings().chunking))
 
 
 @app.post("/api/documents")
@@ -218,7 +218,8 @@ def job_dismiss(jid: str):
 # --- questions --------------------------------------------------------------------------------------------------
 class Ask(BaseModel):
     question: str = Field(min_length=2, max_length=2000)
-    provider: Literal["ollama", "claude", "extractive"] | None = None
+    provider: Literal["extractive"] | None = None  # quote the sources even if a model is configured
+    orchestrate: bool | None = None
     previous: str | None = Field(None, max_length=2000)
     retrieval: dict | None = None
     filters: Filters | None = None
@@ -231,12 +232,12 @@ class Ask(BaseModel):
 
 @app.post("/api/ask")
 def ask(a: Ask):
-    """JSON lines: {"event": "retrieval"|"answer"|"error", "data": ...}"""
+    """JSON lines: {"event": "progress"|"retrieval"|"answer"|"error", "data": ...}"""
     cfg, q = a.config(), queue.Queue()
 
     def work():  # one thread from start to end, because the trace lives in context variables
         try:
-            for name, data in pipeline.ask(a.question, cfg, a.provider, a.previous):
+            for name, data in pipeline.ask(a.question, cfg, a.provider, a.previous, orchestrate=a.orchestrate):
                 q.put((name, data))
         except (LLMError, ValueError) as e:
             q.put(("error", {"detail": str(e)}))
@@ -260,7 +261,7 @@ def search(a: Ask):
 @app.post("/api/answer")
 def answer(a: Ask):
     try:
-        return pipeline.ask_all(a.question, a.config(), a.provider, a.previous)["answer"]
+        return pipeline.ask_all(a.question, a.config(), a.provider, a.previous, orchestrate=a.orchestrate)["answer"]
     except LLMError as e:
         raise HTTPException(502, str(e)) from e
 
@@ -268,41 +269,71 @@ def answer(a: Ask):
 # --- settings and indexes ---------------------------------------------------------------------------------------
 @app.get("/api/settings")
 def settings_get():
-    return {"settings": get_settings().model_dump(mode="json"), "defaults": AppSettings().model_dump(mode="json"), "claude_key": "session" if KEY_SET_HERE["claude"] else "environment" if os.getenv("ANTHROPIC_API_KEY") else None,
-            "calibration": pipeline.calibration()}
+    return {"settings": get_settings().model_dump(mode="json"), "defaults": AppSettings().model_dump(mode="json"), "calibration": pipeline.calibration()}
 
 
 @app.put("/api/settings")
 def settings_put(s: AppSettings):
     save_settings(s)
-    pid = ix.ensure_profile(s.chunking)
-    n = len(ix.missing_documents(pid))
-    return {"profile": pid, "to_index": n, "job": jobs.enqueue("reindex", f"Index {n} documents: {s.chunking.strategy}") if n else None}
+    n = len(ix.missing_documents(ix.ensure_profile(s.chunking)))
+    return {"to_index": n, "job": jobs.enqueue("reindex", "Updating the search index") if n else None}
 
 
-class Key(BaseModel):
-    key: str = Field(max_length=500)
+# --- model provider ---------------------------------------------------------------------------------------------
+class ModelIn(BaseModel):
+    provider: str = Field("", max_length=40)
+    model: str = Field("", max_length=200)
+    base_url: str = Field("", max_length=300)
+    key: str | None = Field(None, max_length=1000, description="null keeps the saved key, an empty string removes it")
+
+    def known(self):
+        if self.provider not in providers.PROVIDERS:
+            raise HTTPException(400, "Unknown provider")
+        return self
 
 
-@app.put("/api/settings/claude-key")
-def set_key(k: Key):
-    """Kept in this process's memory only: never written to disk, the database or the logs, and never sent back."""
-    if k.key.strip():
-        os.environ["ANTHROPIC_API_KEY"] = k.key.strip()
-    else:
-        os.environ.pop("ANTHROPIC_API_KEY", None)
-    KEY_SET_HERE["claude"] = bool(k.key.strip())
-    return {"set": KEY_SET_HERE["claude"]}
+@app.get("/api/model")
+def model_get():
+    """Never includes a key, only whether one is stored."""
+    s = get_settings()
+    return {"provider": s.provider, "model": s.model, "base_url": s.base_url,
+            "providers": [{"id": k, "name": p["name"], "local": bool(p.get("local")), "custom": bool(p.get("custom")), "keys": p.get("keys"), "has_key": bool(providers.get_key(k, s.base_url))} for k, p in providers.PROVIDERS.items()]}
 
 
-@app.get("/api/ollama")
-def ollama_models():
-    import httpx
+@app.put("/api/model")
+def model_put(m: ModelIn):
+    kept = None
+    if m.provider:
+        m.known()
+        if m.key is not None:
+            kept = providers.set_key(m.provider, m.key.strip(), m.base_url)
+    save_settings(AppSettings(**{**get_settings().model_dump(), "provider": m.provider, "model": m.model.strip() if m.provider else "", "base_url": m.base_url.strip() if m.provider == "custom" else ""}))
+    return {"provider": m.provider, "model": m.model, "key": kept}
+
+
+@app.post("/api/model/list")
+def model_list(m: ModelIn):
+    """The provider's models. Uses the key being typed in if there is one, without saving it."""
     try:
-        r = httpx.get(get_settings().ollama_url + "/api/tags", timeout=3)
-        return {"ok": True, "models": [m["name"] for m in r.json()["models"]]}
-    except Exception:
-        return {"ok": False, "models": []}
+        return {"models": providers.list_models(m.known().provider, m.base_url.strip(), (m.key or "").strip() or None)}
+    except LLMError as e:
+        raise HTTPException(502, str(e)) from e
+
+
+@app.post("/api/model/test")
+def model_test():
+    """One tiny real request with the saved provider, key and model."""
+    s = get_settings()
+    if not s.provider:
+        raise HTTPException(400, "No model is set up.")
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": False}
+    try:
+        json.loads(providers.complete_json(s.provider, s.model, "You are a connection test. Reply in JSON.", 'Return {"ok": true}.', schema, s.base_url))
+    except ValueError as e:
+        raise HTTPException(502, "The model answered, but not in the JSON format that answers need. Try another model.") from e
+    except LLMError as e:
+        raise HTTPException(502, str(e)) from e
+    return {"ok": True}
 
 
 @app.get("/api/profiles")
@@ -410,6 +441,7 @@ def case_delete(did: str, cid: str):
 
 class Variant(BaseModel):
     name: str = Field(min_length=1, max_length=100)
+    orchestrate: bool | None = None
     preset: str | None = None
     retrieval: dict | None = None
     chunking: dict | None = None
@@ -418,7 +450,7 @@ class Variant(BaseModel):
 class EvalIn(BaseModel):
     dataset: str = "benchmark"
     variants: list[Variant] = Field(min_length=1, max_length=20)
-    provider: Literal["ollama", "claude", "extractive"] | None = None
+    provider: Literal["extractive", "model"] | None = None
     split: list[Literal["dev", "test", "phase1"]] | None = None
 
 

@@ -85,7 +85,7 @@ class Trace:
     def __init__(self, kind, title):
         self.kind, self.title = kind, title
         self.id, self.started = uuid.uuid4().hex, datetime.now(timezone.utc).isoformat()
-        self.spans, self.detail = [], {}
+        self.spans, self.detail, self.memo = [], {}, {}
 
 
 @contextmanager

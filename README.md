@@ -1,51 +1,50 @@
 # Hybrid RAG on Neo4j
 
-Ask questions about your documents and get answers that are checked against their sources. Searches by meaning, by keywords
-and through a knowledge graph, runs on your own computer, and refuses when the documents do not hold the answer.
+Upload documents, ask questions, and get answers that show their sources. It runs on your own computer and says so when your
+documents do not hold the answer.
 
-- **Documents:** PDF and scans, Word, Excel, PowerPoint, images, HTML, XML, JSON, CSV, code and ZIP archives. Tables stay tables.
-- **Retrieval:** vector, BM25, literal and graph search with fusion, reranking and multi-hop questions. 14 chunking strategies.
-- **Answers:** every claim cites exact characters of its source and is checked for meaning, numbers and contradictions.
-- **Retrieval Debugger:** see what each method found, how reranking changed the order, what reached the model and which claims failed.
-- **Evaluation:** edit question sets, compare setups side by side and keep every run.
-- **Storage:** everything lives in Neo4j, including files, indexes, traces and results.
+- **Nothing to configure.** An orchestrator picks the search for each question, checks the evidence and searches again if it is weak. Each document is split in the way that suits it.
+- **Answers you can check.** Every statement points at the exact sentence or table cells it comes from and is checked for meaning, numbers and contradictions.
+- **A plain account of the work.** Each answer lists what was done, what was skipped or failed, and what could not be confirmed, taken from the recorded run.
+- **Many formats.** PDF and scans, Word, Excel, PowerPoint, images, HTML, XML, JSON, CSV, code and ZIP archives. Tables stay tables, and sums are calculated, not guessed.
+- **Any model, or none.** OpenAI, Anthropic, Google, Mistral, Groq, DeepSeek, xAI, OpenRouter, Together, any OpenAI-compatible endpoint, Ollama or LM Studio. Without a model, answers are exact quotes.
+- **An Advanced area** with a retrieval debugger, an evaluation platform, tuning and activity logs.
 
-> **Work in progress.** Extraction, chunking, retrieval, verification, the interface and the evaluation platform are written and
-> covered by tests. Still open: final benchmark results, a complete run of the end-to-end API tests after the latest changes, and
-> the Docker image, which has not been built yet.
+Neo4j stores everything: files, search indexes, the knowledge graph, traces and results.
+
+> **Work in progress.** The orchestrator is still being tuned against the fixed default, final benchmark results are not in yet, and
+> the Docker image has not been built yet.
 
 ## Start
 
-You need Docker and [uv](https://docs.astral.sh/uv/). [Ollama](https://ollama.com) is optional.
+You need Docker and [uv](https://docs.astral.sh/uv/).
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
-Then open http://127.0.0.1:8100. The first start downloads about 600 MB of models.
+Then open http://127.0.0.1:8100. The first start downloads about 600 MB of small models for search and checking.
 
-Everything in Docker instead, which also adds support for old `.doc` and `.ppt` files:
+To run everything in Docker instead, which also adds support for old `.doc` and `.ppt` files:
 
 ```
 docker compose --profile app up -d --build
 ```
 
-## Answer modes
+## Connect a model
 
-| Mode | Needs | Notes |
-|---|---|---|
-| Quote the sources | nothing | Fast. Finds the exact sentence or calculates from a table. |
-| Local LLM | Ollama | Writes sentences. Slow without a graphics card. |
-| Claude | `ant auth login` or `ANTHROPIC_API_KEY` ([CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)) | Sends the question and retrieved passages to Anthropic. |
+Open **Model**, choose a provider, paste your key and press **Save and test**. Keys go into the credential store of your
+operating system. They are never written to the repository, the database, the logs or any response. In Docker, where there is no
+credential store, a key lasts until restart, or can be set as an environment variable such as `OPENAI_API_KEY`.
 
-Image descriptions are off until you pick an Ollama vision model in Settings. Text in images is always read with OCR.
+With an online provider, your question and the passages found are sent to it. Everything else stays on your computer.
 
 <!-- results -->
 
 ## Logs and traces
 
-- **Debugger** in the app, or "Inspect how this was found" under any answer.
-- **Observability** in the app shows stage timings, failures, jobs and logs.
+- **Advanced, Debugger** replays any question: what each method found, how reranking changed the order, which passages were used and which statements failed their checks. Every answer links to its own entry.
+- **Advanced, Activity** shows the speed of each step, recent operations and the log.
 - `logs/app.jsonl` holds one JSON object per line with request, trace and span ids. It never holds question or document text.
 - Set `OTEL_EXPORTER_OTLP_ENDPOINT` to send the same spans to any OpenTelemetry backend.
 - Neo4j Browser: http://127.0.0.1:7474, user `neo4j`, password `hybridrag-local` unless you set `NEO4J_PASSWORD`.
@@ -58,6 +57,16 @@ Database tests run against a separate throwaway database and never touch your do
 docker compose -p hybrid-rag-test -f docker-compose.test.yml up -d
 .venv/Scripts/python -m pytest -q
 .venv/Scripts/python -m app.evaluate --split test
+```
+
+## Develop the interface
+
+The interface uses React, Tailwind and [shadcn/ui](https://ui.shadcn.com). Its source is in `web/`, and the build in `static/` is committed, so running the app does not need Node.
+
+```
+cd web && npm install
+npm run dev      # with the app running on port 8100
+npm run build    # writes to static/
 ```
 
 ## Limits

@@ -11,7 +11,7 @@ import time
 
 import numpy as np
 
-from . import indexing as ix, jobs, pipeline
+from . import indexing as ix, jobs, orchestrator, pipeline
 from .db import init_schema, run
 from .models import cosine_matrix, embed
 from .settings import ROOT, AppSettings, ChunkConfig, Filters, RetrievalConfig, get_settings
@@ -23,7 +23,7 @@ PRESETS = {
     "Vector only": dict(methods=["vector"], reranker="none", **_plain), "BM25 only": dict(methods=["bm25"], reranker="none", **_plain),
     "Graph only": dict(methods=["graph"], reranker="none", **_plain), "Hybrid": dict(methods=["vector", "bm25", "graph"], reranker="none", **_plain),
     "Hybrid + cross-encoder": dict(methods=["vector", "bm25", "graph"], reranker="cross-encoder", **_plain),
-    "Hybrid + blended rerank": dict(reranker="blend", **_plain), "Full pipeline": {}}
+    "Hybrid + blended rerank": dict(reranker="blend", **_plain), "Fixed default": {}, "Orchestrator": {}}
 
 
 # --- datasets ---------------------------------------------------------------------------------------------------
@@ -109,19 +109,26 @@ def mean(xs):
     return round(sum(xs) / len(xs), 4) if xs else None
 
 
-def run_case(c, st, cfg, provider):
+def run_case(c, st, cfg, provider, orchestrate=False):
     """provider None measures retrieval only."""
     t0, row = time.perf_counter(), {"id": c["id"], "q": c["q"], "type": c["type"], "split": c["split"], "expected": c["answer"]}
     from .observability import trace
     with trace("evaluation_question", c["q"]) as t:
-        r = pipeline.Retrieval(c["q"], st, cfg).execute()
+        if orchestrate:
+            o = orchestrator.Orchestrator(c["q"], st, cfg, provider or "extractive")
+            for _ in o.steps():
+                pass
+            r, done = o.best
+            row |= {"strategy": t.detail["plan"]["strategy"], "attempts": len(t.detail["attempts"])}
+        else:
+            r, done = pipeline.Retrieval(c["q"], st, cfg).execute(), None
         row["retrieval_ms"] = round((time.perf_counter() - t0) * 1000)
         row["trace_id"] = t.id
         if c["evidence"]:
             row |= rank_metrics(r.pool, c["evidence"]) | context_metrics(r.ctx, c["evidence"])
         if provider:
-            a = pipeline.answer_question(r, provider)
-            t.detail["answer"] = {k: a[k] for k in ("answerable", "answer", "reason", "claims", "rejected", "conflicts", "confidence", "features", "method", "provider", "notes")}
+            a = done or pipeline.answer_question(r, provider)
+            pipeline.finish(t, r, a)
             drafted = [x for x in a["claims"] + a["rejected"] if x.get("source")]
             ok = correct(a["draft"], drafted, c["answer"]) if c["evidence"] else False
             row |= {"answered": a["answerable"], "answer": a["answer"][:300], "reason": a["reason"], "confidence": a["confidence"], "features": a["features"], "drafted": bool(drafted), "draft_correct": bool(ok),
@@ -137,6 +144,8 @@ def run_case(c, st, cfg, provider):
 def summarize(rows):
     ev = [r for r in rows if "recall" in r]
     out = {m: mean(r[m] for r in ev) for m in ("recall", "precision", "mrr", "ndcg", "map", "complete", "context_precision", "context_recall", "context_tokens")}
+    if any("attempts" in r for r in rows):
+        out["searches_per_question"] = mean(r["attempts"] for r in rows)
     out["retrieval_ms"] = round(statistics.median(r["retrieval_ms"] for r in rows)) if rows else None
     out["by_type"] = {t: {"n": len(x), "complete": mean(r.get("complete") for r in x), "correct": mean(r.get("correct") for r in x)} for t in sorted({r["type"] for r in rows}) if (x := [r for r in rows if r["type"] == t])}
     multi = [r for r in ev if r["type"] == "multi-hop"]
@@ -152,7 +161,7 @@ def summarize(rows):
     return out
 
 
-def evaluate(ds_id, name, st: AppSettings, cfg: RetrievalConfig, provider=None, split=None, experiment=None, progress=None, save=True):
+def evaluate(ds_id, name, st: AppSettings, cfg: RetrievalConfig, provider=None, split=None, experiment=None, progress=None, save=True, orchestrate=False):
     ds = run("MATCH (d:Dataset {id:$id}) RETURN d.collection AS c, d.name AS n", id=ds_id)
     if not ds:
         raise ValueError("Unknown dataset")
@@ -164,11 +173,11 @@ def evaluate(ds_id, name, st: AppSettings, cfg: RetrievalConfig, provider=None, 
     missing = [f"{c['q']} ({e['doc']})" for c in todo for e in c["evidence"] if not _doc_has(ds[0]["c"], e)]
     rows = []
     for i, c in enumerate(todo, 1):
-        rows.append(run_case(c, st, cfg, provider))
+        rows.append(run_case(c, st, cfg, provider, orchestrate))
         if progress:
             progress(i, len(todo))
     n = run("MATCH (c:Chunk {profile:$p})<-[:HAS_CHUNK]-(d:Document) WHERE $c IS NULL OR d.collection=$c RETURN count(c) AS n", p=ix.profile_id(st.chunking), c=ds[0]["c"] or None)[0]["n"]
-    res = {"name": name, "dataset": ds_id, "dataset_name": ds[0]["n"], "split": split or ["all"], "questions": len(todo), "chunks": n, "k": K, "provider": provider, "config": cfg.model_dump(mode="json"),
+    res = {"name": name, "dataset": ds_id, "dataset_name": ds[0]["n"], "split": split or ["all"], "questions": len(todo), "chunks": n, "k": K, "provider": provider, "orchestrated": orchestrate, "config": cfg.model_dump(mode="json"),
            "chunking": st.chunking.model_dump(mode="json"), "metrics": summarize(rows), "labels_missing": missing}
     if save:
         rid = ix.new_id()
@@ -194,6 +203,11 @@ def variant_settings(v):
     return st.model_copy(update={"chunking": chunk}), cfg
 
 
+def orchestrated(v):
+    """Presets and single-setting variants are fixed setups by definition."""
+    return v["orchestrate"] if v.get("orchestrate") is not None else v.get("preset") == "Orchestrator"
+
+
 @jobs.handler("evaluate")
 def _job(jid, dataset, variants, provider=None, split=None):
     ids = []
@@ -201,7 +215,7 @@ def _job(jid, dataset, variants, provider=None, split=None):
         st, cfg = variant_settings(v)
         step = lambda i, m: jobs.update(jid, stage=f"{v['name']}: question {i} of {m}", progress=(n + i / m) / len(variants))
         jobs.update(jid, stage=f"{v['name']}: preparing the index", progress=n / len(variants))
-        ids.append(evaluate(dataset, v["name"], st, cfg, provider, split, jid, step)[0]["id"])
+        ids.append(evaluate(dataset, v["name"], st, cfg, provider, split, jid, step, orchestrate=orchestrated(v))[0]["id"])
     return {"runs": ids}
 
 
@@ -224,7 +238,7 @@ def brier(rows, cal):
 def calibrate(ds_id, provider="extractive"):
     """Fit on every question outside the test split, and keep the result only if it also helps on the test split."""
     st = get_settings()
-    _, rows = evaluate(ds_id, "Calibration", st, st.retrieval, provider, save=False)
+    _, rows = evaluate(ds_id, "Calibration", st, st.retrieval, provider, save=False, orchestrate=st.orchestrate)
     fit_on, held = [r for r in rows if r["drafted"] and r["split"] != "test"], [r for r in rows if r["drafted"] and r["split"] == "test"]
     if len(fit_on) < 15 or len({r["draft_correct"] for r in fit_on}) < 2 or len(held) < 5:
         raise ValueError("Calibration needs at least 15 answered questions outside the test split, with both right and wrong answers, and 5 in it.")
@@ -246,7 +260,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", nargs="*")
     ap.add_argument("--provider", default="extractive")
-    ap.add_argument("--variants", nargs="*", default=["Full pipeline"])
+    ap.add_argument("--variants", nargs="*", default=["Orchestrator"])
     ap.add_argument("--chunking", help="JSON overrides")
     ap.add_argument("--json")
     o = ap.parse_args()
@@ -260,7 +274,7 @@ if __name__ == "__main__":
     allr = []
     for name in o.variants:
         st, cfg = variant_settings({"name": name, "preset": name, "chunking": json.loads(o.chunking) if o.chunking else None})
-        res, rows = evaluate("benchmark", name, st, cfg, None if o.provider == "none" else o.provider, o.split)
+        res, rows = evaluate("benchmark", name, st, cfg, None if o.provider == "none" else o.provider, o.split, orchestrate=name == "Orchestrator")
         allr.append((res, rows))
         print(name, json.dumps({k: v for k, v in res["metrics"].items() if k != "by_type"}))
         print("  by type", {k: (v["complete"], v["correct"], v["n"]) for k, v in res["metrics"]["by_type"].items()}, "labels missing:", res["labels_missing"])

@@ -10,6 +10,7 @@ onnxruntime
 numpy
 anthropic>=2.25,<3
 httpx
+keyring
 # extraction
 pdfplumber>=0.11
 pypdfium2>=5

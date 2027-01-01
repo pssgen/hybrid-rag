@@ -97,9 +97,24 @@ def embed_query(text, model=next(iter(EMBED_MODELS))):
         return tuple(next(iter(m.query_embed([text]))).tolist())
 
 
+def _remember(kind, keys, fn):
+    """Reuse scores within one question: retries and later hops often see the same passages again. fn gets the missing positions."""
+    from .observability import current
+    t = current()
+    memo = t.memo if t else {}
+    todo = list(dict.fromkeys(k for k in keys if (kind, k) not in memo))
+    pos = {k: i for i, k in reversed(list(enumerate(keys)))}
+    for k, v in zip(todo, fn([pos[k] for k in todo]) if todo else []):
+        memo[kind, k] = v
+    return [memo[kind, k] for k in keys]
+
+
 def rerank_scores(query, texts, model="Xenova/ms-marco-MiniLM-L-6-v2"):
-    if not texts:
-        return []
+    texts = list(texts)
+    return _remember("rerank", [(model, query, t) for t in texts], lambda idx: _rerank(query, [texts[i] for i in idx], model))
+
+
+def _rerank(query, texts, model):
     m = _get(_reranker, model)
     with _cpu:
         return _by_length(list(texts), lambda xs: [float(s) for s in m.rerank(query, xs, batch_size=4)])
@@ -139,6 +154,10 @@ def _nli(pairs):
 
 
 def qa(question, texts, max_answer=40):
+    return [dict(a) for a in _remember("qa", [(question, t) for t in texts], lambda idx: _qa(question, [texts[i] for i in idx], max_answer))]
+
+
+def _qa(question, texts, max_answer):
     """Best answer span per text. `margin` > 0 means the model prefers the span over 'no answer' (SQuAD 2)."""
     sess, tok = _get(_onnx, QA_REPO, QA_FILE)
     out = []

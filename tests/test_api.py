@@ -4,11 +4,13 @@ import threading
 import time
 import uuid
 
+import httpx
 import pytest
 
-from app import indexing as ix, jobs
+from app import indexing as ix, jobs, providers
 from app.db import run
 
+dumps = json.dumps  # the fake endpoint has a parameter called json
 TAG = "ZQ" + uuid.uuid4().hex[:6].upper() + "9"
 COL = "t" + uuid.uuid4().hex[:8]
 DOC = f"""# {TAG} Notes
@@ -62,7 +64,7 @@ def test_question_over_two_sections_with_citations_and_trace(client, doc):
     assert d["hops"][0]["answer"] == "Team Zephyrine" and set(d["queries"][0]["results"]) == {"vector", "bm25", "exact", "graph"}
     assert d["rounds"][0]["reranked"][0]["score"] is not None and d["context"] and d["answer"]["claims"][0]["checks"]["quote_in_source"]
     names = {s["name"] for s in t["spans"]}
-    assert {"understand_query", "search_vector", "search_bm25", "search_graph", "fuse", "rerank", "build_context", "read_answer", "verify_claims", "find_conflicts", "save_provenance"} <= names
+    assert {"choose_strategy", "understand_query", "search_vector", "search_bm25", "search_graph", "fuse", "rerank", "build_context", "read_answer", "verify_claims", "find_conflicts", "save_provenance"} <= names
     # answer -> claim -> passage -> document, as a path in the graph
     assert run("""MATCH (:Question)-[:HAS_RUN]->(r:RetrievalRun {id:$id})-[:PRODUCED]->(:Claim {status:'verified'})-[:CITES]->(c:Chunk)<-[:HAS_CHUNK]-(d:Document {id:$d}) RETURN count(*) AS n""", id=a["trace_id"], d=doc)[0]["n"]
 
@@ -92,30 +94,105 @@ def test_conflict_between_documents(client, doc):
         client.delete(f"/api/documents/{res[0]['id']}")
 
 
-def test_fabricating_llm_is_caught(client, doc, monkeypatch):
-    from app import generation as g
-    fake = {"answerable": True, "claims": [{"text": f"The {TAG} probe was calibrated by NASA.", "source": 1, "quote": "calibrated by NASA"}, {"text": "It costs 999 euros.", "source": 7, "quote": "999"}]}
+class FakeModel:
+    """Stands in for an OpenAI-compatible endpoint."""
 
-    class R:
-        raise_for_status = staticmethod(lambda: None)
-        json = staticmethod(lambda: {"message": {"content": json.dumps(fake)}, "prompt_eval_count": 11, "eval_count": 7})
-    monkeypatch.setattr(g.httpx, "post", lambda *a, **k: R)
-    a = ask(client, f"Who calibrated the {TAG} probe?", provider="ollama")["answer"]
-    assert not a["answerable"] and "NASA" not in a["answer"] and len(a["rejected"]) == 2
+    def __init__(self, answer, status=200):
+        self.answer, self.status, self.seen = answer, status, []
+
+    def post(self, url, headers=None, json=None, **_):
+        self.seen.append({"url": url, "auth": (headers or {}).get("authorization"), "body": json})
+        req = httpx.Request("POST", url)
+        if self.status != 200:
+            return httpx.Response(self.status, request=req)
+        return httpx.Response(200, request=req, json={"choices": [{"message": {"content": dumps(self.answer)}}], "usage": {"prompt_tokens": 11, "completion_tokens": 7}})
+
+
+@pytest.fixture
+def model(client, monkeypatch):
+    """Configures a custom endpoint and removes it again."""
+    def setup(answer, status=200):
+        fake = FakeModel(answer, status)
+        monkeypatch.setattr(providers.httpx, "post", fake.post)
+        r = client.put("/api/model", json={"provider": "custom", "model": "m1", "base_url": "http://llm.test/v1", "key": "sk-secret-777"})
+        assert r.status_code == 200 and "sk-secret-777" not in r.text
+        return fake
+    yield setup
+    client.put("/api/model", json={"provider": "custom", "model": "m1", "base_url": "http://llm.test/v1", "key": ""})
+    client.put("/api/model", json={"provider": ""})
+
+
+def test_model_answers_are_verified(client, doc, model):
+    fake = model({"answerable": True, "claims": [{"text": f"The {TAG} probe was calibrated by Team Zephyrine.", "source": 1, "quote": "was calibrated by Team Zephyrine"}]})
+    a = ask(client, f"Who calibrated the {TAG} probe?")["answer"]
+    assert a["answerable"] and a["provider"] == "model" and a["claims"][0]["status"] == "verified"
+    assert fake.seen[0]["url"] == "http://llm.test/v1/chat/completions" and fake.seen[0]["auth"] == "Bearer sk-secret-777" and fake.seen[0]["body"]["response_format"]["json_schema"]["strict"]
     s = next(s for s in client.get(f"/api/traces/{a['trace_id']}").json()["spans"] if s["name"] == "llm_generate")
     assert s["attrs"]["input_tokens"] == 11 and s["attrs"]["output_tokens"] == 7
 
 
-def test_llm_outage_gives_a_clear_error(client, doc, monkeypatch):
-    import httpx
+def test_fabricating_model_is_caught_and_reported(client, doc, model):
+    model({"answerable": True, "claims": [{"text": f"The {TAG} probe was calibrated by NASA.", "source": 1, "quote": "calibrated by NASA"}, {"text": "It costs 999 euros.", "source": 7, "quote": "999"}]})
+    a = ask(client, f"Who calibrated the {TAG} probe?")["answer"]
+    assert not a["answerable"] and "NASA" not in a["answer"] and len(a["rejected"]) == 2
+    assert any("NASA" in x for x in a["account"]["unconfirmed"]) and any("2 withheld" in x["text"] for x in a["account"]["steps"])
 
-    from app import generation as g
 
-    def down(*a, **k):
-        raise httpx.ConnectError("refused")
-    monkeypatch.setattr(g.httpx, "post", down)
-    out = ask(client, f"Who calibrated the {TAG} probe?", provider="ollama")
-    assert "Ollama" in out["error"]["detail"] and out["retrieval"]["hits"]
+@pytest.mark.parametrize("status,words", [(401, "rejected the API key"), (429, "limiting requests"), (500, "error 500")])
+def test_failing_model_falls_back_to_quoting_and_says_so(client, doc, model, status, words):
+    model({}, status)
+    a = ask(client, f"Who calibrated the {TAG} probe?")["answer"]
+    assert a["answerable"] and "Zephyrine" in a["answer"]
+    assert any(words in x["text"] and x["state"] == "failed" for x in a["account"]["steps"])
+
+
+def test_key_stays_on_the_server(client, doc, model):
+    model({"answerable": False, "claims": []})
+    a = ask(client, f"Who calibrated the {TAG} probe?")["answer"]
+    seen = client.get("/api/model").text + client.get("/api/settings").text + client.get("/api/logs?limit=1000").text + client.get(f"/api/traces/{a['trace_id']}").text + json.dumps(run("MATCH (s:Settings) RETURN s.json AS j"))
+    assert "sk-secret-777" not in seen and next(p for p in client.get("/api/model").json()["providers"] if p["id"] == "custom")["has_key"]
+    # a key saved for one custom host is not used for another
+    assert providers.get_key("custom", "http://other.test/v1") is None
+
+
+def test_model_settings_validation(client):
+    assert client.put("/api/model", json={"provider": "nope", "model": "x"}).status_code == 400
+    assert client.put("/api/model", json={"provider": "openai", "model": ""}).status_code in (400, 422)
+    assert client.put("/api/model", json={"provider": "custom", "model": "x", "base_url": "ftp://x"}).status_code in (400, 422)
+    assert client.post("/api/model/list", json={"provider": "custom", "base_url": "http://127.0.0.1:9/v1"}).status_code == 502
+    assert client.get("/api/model").json()["provider"] == ""
+
+
+def test_orchestrator_explains_itself(client, doc):
+    out = ask(client, f"Who leads the team that calibrated {TAG}?")
+    acc = out["answer"]["account"]
+    t = client.get(f"/api/traces/{out['answer']['trace_id']}").json()["detail"]
+    assert t["plan"]["strategy"] == "chain" and "depends on another fact" in acc["steps"][0]["text"]
+    assert any("Team Zephyrine" in s["text"] for s in acc["steps"]) and any("confirmed" in s["text"] for s in acc["steps"]) and not acc["unconfirmed"]
+
+
+def test_orchestrator_retries_and_reports_it(client, doc):
+    a = ask(client, "What is the capital of Mongolia?")["answer"]
+    t = client.get(f"/api/traces/{a['trace_id']}").json()["detail"]
+    assert len(t["attempts"]) >= 2 and a["account"]["retries"] >= 1
+    assert sum(s["state"] == "retry" for s in a["account"]["steps"]) == a["account"]["retries"]
+    assert any("not found in the evidence" in x for x in a["account"]["unconfirmed"])
+
+
+def test_orchestrator_does_not_retry_for_codes_that_exist_nowhere(client, doc):
+    a = ask(client, "What caused INC-0000?")["answer"]
+    assert a["account"]["retries"] == 0 and "INC-0000" in a["reason"]
+
+
+def test_chunking_is_chosen_per_document(client, doc):
+    from app.chunking import choose_strategy
+    from app.extraction import extract
+    from app.settings import AppSettings
+    pick = lambda name, data: choose_strategy(extract(name, data.encode(), AppSettings()))[0]
+    assert pick("a.py", "def f():\n    return 1\n" * 30) == "code" and pick("a.csv", "a,b\n" + "x,1\n" * 30) == "table"
+    assert pick("a.txt", "This is one long sentence about valves and pumps. " * 300) == "parent_child"
+    d = next(d for d in client.get("/api/documents").json() if d["id"] == doc)
+    assert d["chunking"]["strategy"] == "structure" and "headings" in d["chunking"]["reason"]
 
 
 def test_strategy_switch_keeps_both_indexes(client, doc):
@@ -177,7 +254,7 @@ def test_concurrent_questions_keep_their_traces_apart(client, doc):
     assert [out[q]["answerable"] for q in qs] == [True, True, True, False] and len({a["trace_id"] for a in out.values()}) == 4
     for q, a in out.items():
         t = client.get(f"/api/traces/{a['trace_id']}").json()
-        assert t["title"] == q and sum(s["name"] == "fuse" for s in t["spans"]) <= 4
+        assert t["title"] == q and sum(s["name"] == "fuse" for s in t["spans"]) <= 8
 
 
 def test_large_document(client):
@@ -213,13 +290,10 @@ def test_first_version_documents_are_migrated(client):
     client.delete("/api/documents/legacytest")
 
 
-def test_settings_validation_and_secret_handling(client):
+def test_settings_validation(client):
     s = client.get("/api/settings").json()["settings"]
     assert client.put("/api/settings", json={**s, "chunking": {**s["chunking"], "size": 50, "overlap": 60}}).status_code == 422
     assert client.put("/api/settings", json={**s, "surprise": 1}).status_code == 422
-    client.put("/api/settings/claude-key", json={"key": "sk-ant-test-123"})
-    assert "sk-ant-test-123" not in client.get("/api/settings").text + client.get("/api/logs?limit=1000").text
-    client.put("/api/settings/claude-key", json={"key": ""})
 
 
 def test_question_text_is_not_logged(client, doc):
@@ -248,7 +322,7 @@ def test_dataset_editing_and_experiment(client, doc):
     c = client.post(f"/api/datasets/{d}/cases", json=good).json()["id"]
     client.post(f"/api/datasets/{d}/cases", json={"q": "What is the capital of Mongolia?", "type": "unanswerable"})
     assert client.put(f"/api/datasets/{d}/cases/{c}", json={**good, "type": "people"}).json()["id"] == c
-    j = client.post("/api/evaluate", json={"dataset": d, "provider": "extractive", "variants": [{"name": "BM25", "preset": "BM25 only"}, {"name": "Full"}]}).json()["job"]
+    j = client.post("/api/evaluate", json={"dataset": d, "provider": "extractive", "variants": [{"name": "BM25", "preset": "BM25 only"}, {"name": "Full", "preset": "Orchestrator"}]}).json()["job"]
     assert jobs.wait([j], 120)[0]["status"] == "done"
     rs = client.get(f"/api/runs?dataset={d}").json()
     assert {r["name"] for r in rs} == {"BM25", "Full"} and all(r["metrics"]["recall"] == 1 for r in rs)

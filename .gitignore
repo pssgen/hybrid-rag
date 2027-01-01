@@ -6,3 +6,5 @@ __pycache__/
 .env
 backups/
 logs/
+node_modules/
+*.tsbuildinfo
