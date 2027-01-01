@@ -1,7 +1,9 @@
 """Does the pipeline answer better than the bare model? Same model, same passages, and a plain one-line instruction as the baseline.
 
-python scripts/compare_with_plain_prompt.py dev|test [--docs DIR] [--load] [--model NAME] [--provider ollama] [--only pipeline|plain] [--alone]
+python scripts/compare_with_plain_prompt.py dev|test [--docs DIR] [--load] [--model NAME] [--provider ollama] [--only pipeline|plain] [--alone] [--mixed]
 Documents and questions are in sample/answers. --alone asks with just the one document in scope; otherwise every loaded document is searched.
+--mixed changes the document with every question, so a local model cannot reuse what it has read: the slowest case. Run each system with
+--only for fair times, because alternating makes the model read both instructions again every time.
 Uses the database in NEO4J_URI, and only its collections 'answers' and 'sample'."""
 import argparse
 import json
@@ -36,6 +38,7 @@ def main():
     ap.add_argument("--docs", default=str(ROOT / "sample" / "answers"))
     ap.add_argument("--load", action="store_true", help="also load and search the benchmark documents")
     ap.add_argument("--alone", action="store_true")
+    ap.add_argument("--mixed", action="store_true")
     ap.add_argument("--provider", default="ollama")
     ap.add_argument("--model", default="qwen2.5-coder:7b")
     ap.add_argument("--only", choices=["pipeline", "plain"])
@@ -54,6 +57,9 @@ def main():
     ids = {r["f"].rsplit(".", 1)[0]: r["id"] for r in run("MATCH (d:Document {collection:'answers'}) RETURN d.filename AS f, d.id AS id")}
     pool = run("MATCH (d:Document) WHERE d.collection IN $c RETURN d.id AS id", c=["answers", "sample"] if o.load else ["answers"])
     cases = [c for c in json.loads((Path(o.docs) / "questions.json").read_text(encoding="utf-8")) if o.split in ("all", c["split"])]
+    if o.mixed:
+        turn = {}
+        cases.sort(key=lambda c: turn.setdefault(c["doc"], []).append(1) or len(turn[c["doc"]]))
     pipeline.ask_all("Which model is loaded?", st=st, save=False)  # loading the models is not part of an answer's time
     print(f"{len(cases)} questions, {1 if o.alone else len(pool)} documents, {o.model}", flush=True)
     score = {}

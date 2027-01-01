@@ -102,7 +102,7 @@ def _near(a, b):
 def follows(x, known):
     """Is x one of the known numbers, or a simple calculation from them?"""
     ks = list(dict.fromkeys(known))[:14]
-    if any(_near(x, k) for k in ks):
+    if any(_near(x, k) or x == k / 100 for k in ks):  # 10 percent may be written as 0.10
         return True
     pairs = [(a, b) for a in ks for b in ks if a is not b or known.count(a) > 1]
     if any(_near(x, v) for a, b in pairs for v in (a + b, a - b)):
@@ -182,9 +182,10 @@ def doubts(answer, quotes, ctx, question, role=""):
         return ["The answer came without words from a passage that prove it." if not quotes else "The words it quotes are not in the passages."]
     near = "\n".join(around(q, ctx[q["source"] - 1]["text"]) for q in good)
     known, out = numbers(near) + numbers(question), []
+    answer = re.sub(r"\b1\s*(?=[-+\u2212]\s*0[.,]\d)", "", answer)  # the 1 in '20 * (1 - 0.10)' is notation
     for x, shown in zip(numbers(answer, False), re.findall(r"\d+(?:[.,]\d+)?", _plain_numbers(answer))):
         if follows(x, known):
-            known.append(x)  # a step of a longer calculation
+            known += [x] if x not in known else []  # a step of a longer calculation
         else:
             out.append(f"The number {shown} is not in the quoted text and does not follow from it.")
     if is_english(answer) or not role and is_english(question):

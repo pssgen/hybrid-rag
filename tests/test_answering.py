@@ -45,10 +45,15 @@ def test_a_changed_subject_leaves_the_part_that_is_really_there():
     ("2 x 80 + 55 = 215 euros.", ["First visit | 80 euros | 55 euros"], True), ("The total is 205 euros.", ["First visit | 80 euros | 55 euros"], False),
     ("He joined in 2018.", ["Dr. Jonas Brandt joined two years later", "founded in 2016"], True), ("He joined in 2021.", ["Dr. Jonas Brandt joined two years later", "founded in 2016"], False),
     ("2018.", ["joined two years later"], True), ("He joined in 2019.", ["joined two years later"], False),
+    ("80 * (1 - 0.10) = 72 euros.", ["First visit | 80 euros", "Members pay 10 percent less"], True),
     ("It opened on 21 August.", ["opened again 16 days later"], True), ("A member pays 72 euros.", ["First visit | 80 euros", "Members pay 10 percent less"], True),
     ("Dr. Jonas Brandt runs it.", ["He runs the children's ward"], True), ("It is run by Petra Olsen.", ["He runs the children's ward"], False), ("An X-ray costs 1200 euros.", ["X-ray | 1,200 euros"], True)])
 def test_numbers_and_names_must_come_from_the_quotes(answer, quotes, ok):
     assert (not check(answer, *quotes, q="What do two adults and one child pay?")) is ok
+
+
+def test_an_invented_factor_is_marked():
+    assert any("number 1 " in d for d in check("95 hectares * 1 tonne/ha = 95 tonnes.", "X-ray | 1,200 euros | 95 euros", q="How many tonnes?"))
 
 
 def test_missing_quote_is_a_doubt_not_a_refusal():

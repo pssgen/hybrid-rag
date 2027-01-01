@@ -27,7 +27,7 @@ export function Evaluation({ id }: { id?: string }) {
   if (id) return <Run id={id} />
   if (sets.error) return <Problem text={sets.error} retry={sets.reload} />
   if (!sets.data) return <Loading />
-  if (!sets.data.length) return <Empty className="border"><EmptyHeader><EmptyTitle>No question sets yet</EmptyTitle><EmptyDescription>The benchmark has 83 questions about invented documents, including tables, scans, contradictions and questions that cannot be answered.</EmptyDescription></EmptyHeader><EmptyContent><Act run={async () => { const r = await api("/sample", { json: {} }); for (const j of r.jobs) await follow(j); await sets.reload() }}>Load the benchmark</Act></EmptyContent></Empty>
+  if (!sets.data.length) return <Empty className="border"><EmptyHeader><EmptyTitle>No question sets yet</EmptyTitle><EmptyDescription>The benchmark has 102 questions about invented documents, including tables, scans, contradictions and questions that cannot be answered.</EmptyDescription></EmptyHeader><EmptyContent><Act run={async () => { const r = await api("/sample", { json: {} }); for (const j of r.jobs) await follow(j); await sets.reload() }}>Load the benchmark</Act></EmptyContent></Empty>
   const d = sets.data.find((s) => s.id === ds) ?? sets.data[0]
   return (
     <Tabs value={tab} onValueChange={(v) => setTab(String(v))} className="gap-5">

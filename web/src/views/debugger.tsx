@@ -3,7 +3,7 @@ import { Loading, Pick, Problem } from "@/components/common"
 import { Badge } from "@/components/ui/badge"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { ms, pct, plural, useLoad, when, type Any } from "@/lib/api"
+import { ms, plural, useLoad, when, type Any } from "@/lib/api"
 
 const METHOD: Record<string, string> = { vector: "Meaning", bm25: "Keywords", exact: "Names and codes", graph: "Linked names" }
 const good = "text-emerald-700 dark:text-emerald-400", bad = "text-destructive"
