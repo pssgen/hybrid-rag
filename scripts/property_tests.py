@@ -117,6 +117,109 @@ def build(part, seed=11, per_domain=2):
     return docs, cases
 
 
+# --- running text: plain names, 'It' instead of the name, counts, totals, baskets, and sentences about something else ---
+STORY = {"dev": [("train", "trains", ["Comet", "Meridian", "Larkspur", "Bluebell"], ("seats", "bicycles"), ("The platform is {d} metres long.", "length")), ("lighthouse", "lighthouses", ["Skerry", "Dunmore", "Pellow", "Ravenspoint"], ("steps", "lamps"), ("The harbour wall is {d} metres high.", "height")),
+                 ("hotel", "hotels", ["Astoria", "Marigold", "Corniche", "Belmonte"], ("rooms", "parking spaces"), ("The nearest hill is {d} metres high.", "height"))],
+         "held": [("barge", "barges", ["Wenda", "Halcyon", "Tamsin", "Orrin"], ("cabins", "crates"), ("The lock is {d} metres long.", "length")), ("theatre", "theatres", ["Palladio", "Grandmere", "Lyric", "Odeon"], ("seats", "boxes"), ("The square is {d} metres long.", "length")),
+                  ("bridge", "bridges", ["Cardew", "Saltash", "Finnick", "Morwen"], ("lanes", "cables"), ("The river is {d} metres deep.", "depth")), ("school", "schools", ["Ashgrove", "Brindley", "Thornfield", "Kilbride"], ("pupils", "teachers"), ("The sports hall is {d} metres high.", "height"))]}
+SP = {  # statement as the first sentence with the name and as a later one; questions dev | held
+ "length": dict(r=(20, 190), s=["is {v} metres long", "has a length of {v} metres"], dev=["How long is the {x}?", "What is the length of the {x}?"], held=["What length does the {x} have?", "How many metres long is the {x}?"], sup=(("longest", "shortest"), ("longer", "shorter")), unit="metres"),
+ "height": dict(r=(10, 90), s=["is {v} metres high", "stands {v} metres tall"], dev=["How tall is the {x}?"], held=["How high is the {x}?", "What is the height of the {x}?"], sup=(("tallest", None), ("taller", None)), unit="metres"),
+ "year": dict(r=(1880, 2022), s=["was built in {v}", "opened in {v}"], dev=["When was the {x} built?"], held=["In which year was the {x} built?"], sup=(("oldest", "newest"), ("older", "newer")), unit="years"),
+ "price": dict(r=(12, 400), s=["costs {v} euros to rent", "costs {v} euros a day"], dev=["How much does the {x} cost?"], held=["What is the price of the {x}?"], sup=(("most expensive", "cheapest"), ("more expensive", "cheaper")), unit="euros")}
+TICKETS = {"dev": ["adult ticket", "child ticket", "group ticket"], "held": ["day pass", "season pass", "guided tour"]}
+
+
+def story(part, seed=11, per_domain=3):
+    rng = random.Random(f"story{part}{seed}")
+    docs, cases = [], []
+    words = {2: "two", 3: "three", 4: "four", 5: "five"}
+    for noun, plural, names, counts, (other, other_prop) in STORY[part]:
+        for d in range(per_domain):
+            xs = rng.sample(names, 3)
+            props = rng.sample(sorted(SP), 2)
+            facts = {x: {p: rng.randrange(*SP[p]["r"]) for p in props} | {c: rng.randrange(5, 900) for c in counts} for x in xs}
+            gap = rng.choice(props)  # not stated for the last thing
+            if rng.random() < .6:
+                del facts[xs[2]][gap]
+            else:
+                gap = None
+            zero = rng.random() < .3
+            if zero:
+                facts[xs[2]][counts[1]] = 0
+            has = {"train": "carries", "barge": "carries"}.get(noun, "has")
+            paras = []
+            for x in xs:
+                f = facts[x]
+                first = f"The {x} {has} {f[counts[0]]:,} {counts[0]} and {'no' if f[counts[1]] == 0 else f'{f[counts[1]]:,}'} {counts[1]}."
+                rest = [rng.choice(SP[p]["s"]).format(v=f"{f[p]:,}" if p != "year" else f[p]) for p in props if p in f]
+                rng.shuffle(rest)
+                later = [f"It {' and '.join(rest)}."] if rng.random() < .5 else [f"It {t}." for t in rest]
+                paras.append(" ".join([first, *(later if rest else [])]))
+            dis = other.format(d=rng.randrange(3, 99))
+            at = rng.randrange(0, 3)
+            paras[at] += " " + dis
+            price = {t: rng.randrange(5, 60) for t in TICKETS[part]}
+            tick = " ".join(f"{'An' if t[0] in 'aeiou' else 'A'} {t} costs {v} euros." for t, v in price.items())
+            key = f"s{part}{len(docs)}"
+            docs.append((key, f"About our {plural} {key}", f"# Our {plural}\n\n" + ("\n\n" if rng.random() < .5 else " ").join(paras) + f"\n\n## Prices\n{tick}\n"))
+            add = lambda kind, q, want, **k: cases.append({"doc": key, "kind": kind, "q": q, "want": want, **k})
+            num = lambda v, p=None: str(v) if p == "year" else f"{v:,}"
+            for x in xs:
+                for p in props:
+                    add("present" if p in facts[x] else "missing", rng.choice(SP[p][part]).format(x=x), [num(facts[x][p], p)] if p in facts[x] else None)
+                c = rng.choice(counts)
+                v = facts[x][c]
+                if v:
+                    add("present", (f"How many {c} does the {x} have?" if part == "dev" else f"What number of {c} does the {x} have?"), [num(v)])
+                p = rng.choice([p for p in SP if p not in props])
+                add("missing", rng.choice(SP[p][part]).format(x=x), None)
+            # the distractor states this property for something else, standing right after one of the things
+            if other_prop not in props:
+                q = {"length": "How long is the {x}?", "height": "How high is the {x}?", "depth": "How deep is the {x}?"}[other_prop]
+                add("missing, stated for something else", q.format(x=xs[at]), None)
+            for p in props:
+                (hi, lo), (chi, clo) = SP[p]["sup"]
+                for sign, w in ((1, hi), (-1, lo)):
+                    if not w:
+                        continue
+                    q = f"Which {noun} is the {w}?" if part == "dev" else rng.choice([f"What is the {w} {noun}?", f"Which of the {plural} is the {w}?"])
+                    if p == gap:
+                        add("superlative, value missing", q, None)
+                        continue
+                    v = {x: facts[x][p] * (-1 if p == "year" else 1) for x in xs}
+                    top = sorted(xs, key=lambda x: -sign * v[x])
+                    if v[top[0]] != v[top[1]]:
+                        add("superlative", q, [top[0]], lose=top[1])
+                a, b = xs[0], xs[1]
+                w = rng.choice([x for x in ((1, chi), (-1, clo)) if x[1]])
+                va, vb = facts[a][p], facts[b][p]
+                if va != vb:
+                    s_ = w[0] * (-1 if p == "year" else 1)
+                    win, lose = (a, b) if s_ * va > s_ * vb else (b, a)
+                    q = f"Which is {w[1]}, the {a} or the {b}, and by how {'many' if SP[p]['unit'] != 'euros' else 'much'}{' ' + SP[p]['unit'] if SP[p]['unit'] != 'euros' else ''}?" if part == "dev" else f"By how {'many ' + SP[p]['unit'] if SP[p]['unit'] != 'euros' else 'much'} is the {win} {w[1]} than the {lose}?"
+                    add("comparison", q, [win, f"{abs(va - vb):,}"] if part == "dev" else [f"{abs(va - vb):,}"], **({"lose": lose} if part == "dev" else {}))
+            c = rng.choice(counts)
+            by = sorted(xs, key=lambda x: -facts[x][c])
+            if facts[by[0]][c] != facts[by[1]][c]:
+                add("superlative", f"Which {noun} has the most {c}?" if part == "dev" else f"Which {noun} has the largest number of {c}?", [by[0]], lose=by[1])
+            a, b = xs[0], xs[1]
+            if facts[a][c] != facts[b][c]:
+                win, lose = (a, b) if facts[a][c] > facts[b][c] else (b, a)
+                add("comparison", f"Which {noun} has more {c}, the {a} or the {b}?" if part == "dev" else f"Does the {a} or the {b} have more {c}?", [win], lose=lose)
+            add("total", f"How many {c} do all {plural} have in total?" if part == "dev" else f"What is the total number of {c}?", [num(sum(facts[x][c] for x in xs))])
+            t1, t2 = rng.sample(TICKETS[part], 2)
+            n1, n2 = rng.randrange(2, 5), rng.randrange(1, 4)
+            pl = lambda t, n: t if n == 1 else t + ("es" if t.endswith("s") else "s")
+            say = lambda n: "one" if n == 1 else words.get(n, str(n))
+            total = n1 * price[t1] + n2 * price[t2]
+            add("basket", f"How much do {say(n1)} {pl(t1, n1)} and {say(n2)} {pl(t2, n2)} cost?" if part == "dev" else f"What would I pay for {say(n1)} {pl(t1, n1)} and {say(n2)} {pl(t2, n2)}?", [num(total)])
+            add("basket", f"What do {say(n1)} {pl(t1, n1)} cost?" if part == "dev" else f"What is the price of {say(n1)} {pl(t1, n1)}?", [num(n1 * price[t1])])
+            add("missing", f"How much do two {'family tickets' if part == 'dev' else 'night passes'} and one {t1} cost?", None)
+            add("unknown thing", f"How many {counts[0]} does the {'Zephyr' if part == 'dev' else 'Quillan'} have?", None)
+    return docs, cases
+
+
 def judge(case, a):
     """right | wrong | refused"""
     if not a["answerable"]:
@@ -138,6 +241,7 @@ def main():
     ap.add_argument("--model", action="store_true")
     ap.add_argument("--limit", type=int)
     ap.add_argument("--seed", type=int, default=11)
+    ap.add_argument("--style", choices=["catalogue", "story"], default="catalogue")
     o = ap.parse_args()
     if o.show and o.part == "held":
         sys.exit("The held-out part prints totals only.")
@@ -147,7 +251,7 @@ def main():
     from app.db import init_schema
     from app.settings import Filters, get_settings
     sys.stdout.reconfigure(encoding="utf-8")
-    docs, cases = build(o.part, o.seed)
+    docs, cases = (story if o.style == "story" else build)(o.part, o.seed)
     init_schema()
     jobs.start()
     col = lambda key: f"gen-{o.seed}-{key}"
@@ -169,7 +273,7 @@ def main():
     n = len(cases)
     s = {k: sum(x[k] for x in tally.values()) for k in ("right", "wrong", "refused")}
     able = sum(c["want"] is not None for c in cases)
-    print(json.dumps({"part": o.part, "questions": n, "wrong": s["wrong"], "wrong_rate": round(s["wrong"] / n, 4), "answerable": able, "answerable_refused": s["refused"], "refusal_rate": round(s["refused"] / able, 4), "seconds_per_question": round((time.time() - t0) / n, 2)}))
+    print(json.dumps({"part": o.part, "style": o.style, "questions": n, "wrong": s["wrong"], "wrong_rate": round(s["wrong"] / n, 4), "answerable": able, "answerable_refused": s["refused"], "refusal_rate": round(s["refused"] / able, 4), "seconds_per_question": round((time.time() - t0) / n, 2)}))
 
 
 if __name__ == "__main__":
