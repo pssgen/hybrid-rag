@@ -27,7 +27,7 @@ app/
   query.py        follow-ups, decomposition, nested questions, expansion terms
   retrieval.py    vector, BM25, literal and graph search, filters, fusion
   reranking.py    cross-encoder, duplicates, diversity
-  compare.py      comparisons between two named things
+  facts.py        properties of things: questions, stated values, comparisons
   tableqa.py      calculations on table cells
   providers.py    model providers and key storage
   generation.py   answers: quoted or written by a model
@@ -112,8 +112,9 @@ long plain text as small passages with their surroundings.
 3. If the question is nested ("the team that built X"), answer the inner part first and search again with that answer.
 4. Remove repeats, swap small passages for their parents, and fill the context up to a token limit.
 5. Check whether the evidence is sufficient. If not, search once more with expanded terms and keep that only if it helped.
-6. Check that a candidate answer is the kind of thing asked for: money for a price, a duration for "how long", the right property in the same clause.
-   Compare two named things by calculation, and say so when one value is missing. Calculate from table cells when the question clearly matches rows and columns. Otherwise quote, or ask the connected model.
+6. Break the question into thing, property and unit. Accept an answer only from a clause that states this property for this thing; an
+   unknown property has to be named in the text, otherwise the question is refused. Compare things by calculation, and only when every
+   one of them has a value. The same check applies to statements written by a model. Calculate from table cells when the question clearly matches rows and columns. Otherwise quote, or ask the connected model.
 7. Check every claim: source, quote, numbers and units, entailment. Claims that fail are withheld.
 8. Look for other passages that contradict a verified claim, and show them.
 9. Estimate confidence and refuse below the minimum.

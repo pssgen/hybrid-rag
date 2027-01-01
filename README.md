@@ -61,6 +61,18 @@ in the documents but the property asked for is not ("What is the price of ..." w
 - Questions worded very differently from the documents are still often refused.
 - The set is small and was written by the author of the software, so test with your own documents under Advanced, Evaluation.
 
+### Properties and comparisons
+
+Generated questions about made-up products: properties that are stated, missing, in another unit, or compared between two things.
+
+| Held-out part, totals only were looked at | Before | After (two draws) |
+|---|---|---|
+| Wrong answers | 43 of 285 (15%) | **0 of 571** |
+| Answerable questions refused | 39% | 5 to 6% |
+
+The held-out part uses other products and other wordings than the part used for fixing, but the same author wrote both, in
+simple catalogue sentences. Real documents are messier. Run it with `python scripts/property_tests.py held`.
+
 ### Conversation
 
 - **Routing:** 102 labelled messages (small talk, thanks in many forms, questions, mixed messages, follow-ups, rewording, unclear ones) go the right way. New messages did so in 97% and 88% of cases on their first run, before fixes. It uses rules and takes about a millisecond.
