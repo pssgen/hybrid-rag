@@ -237,6 +237,14 @@ def questions():
         C("dev", "unanswerable", "What does error E-512 mean?", []), C("test", "unanswerable", "What caused INC-4999?", []), C("test", "unanswerable", "What is the payload of the HX-900?", []), C("dev", "unanswerable", "What was the 2022 revenue of heavy haulers?", []),
         C("test", "unanswerable", "What was the 2024 revenue of drones?", []), C("test", "unanswerable", "Who is the chief financial officer?", []), C("dev", "unanswerable", "What is the salary of Hana Sato?", []), C("test", "unanswerable", "When was Team Wren founded?", []),
         C("test", "unanswerable", "How many robots are installed at Lisbon Airport?", []), C("dev", "unanswerable", "What is the wifi password in Rotterdam?", []), C("test", "unanswerable", "What colour is the HX-350?", [])]
+    # added after a review found "What is the price of X" answered with X's weight: the thing is known, the property is not
+    out += [C("dev", "near-miss", q, []) for q in ["What is the weight of the HX-350?", "What is the price of Pico?", "When was Pico released?", "Who designed the Atlas logo?", "What is the height of the HX-200?", "What is the phone number of Freya Lindqvist?",
+            "How much does a Brightmart contract cost?", "What is the budget of Team Falcon?", "How old is Marta Kowalczyk?", "What colour is Pico?", "What temperature can the HX-200 operate in?", "How many people work in Lisbon?", "What is the payload of Pico?", "When did Hana Sato join the company?",
+            "What is the serial number of the HX-200?", "What percentage of tickets are Severity 1?"]]
+    P = "Products"
+    out += [C("dev", "comparison", "Which carries more, the HX-200 or the HX-350, and by how much?", [E(P, "payload of 1,200 kg"), E(P, "carries up to 3,500 kg")], "HX-350", conflict=True),
+            C("dev", "comparison", "Which runs longer per charge, the HX-200 or Pico?", [E(P, "about ten hours per charge"), E(P, "Pico runs for six hours")], "HX-200"),
+            C("dev", "comparison", "Which is cheaper, the HX-200 or the HX-350?", [])]
     (OUT / "questions.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8", newline="\n")
     return out
 

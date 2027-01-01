@@ -75,7 +75,7 @@ def _converse(text, r, history, agent, st, emit, tid):
         if st.provider:
             emit("progress", "Writing a reply")
         reply, how = cv.chat(text, history, r["sort"], agent, st)
-        why = {"fixed": "Used a standard reply, because no model is connected.", "model": "The connected model wrote the reply. It was checked for claims about facts.",
+        why = {"fixed": "Used a standard reply, which is instant." if st.provider else "Used a standard reply, because no model is connected.", "model": "The connected model wrote the reply. It was checked for claims about facts.",
                "model failed": "The connected model did not answer, so a standard reply was used.", "reply held a claim": "The model's reply contained names or numbers that no document was checked for, so a standard reply was used instead."}[how]
         return _talk(reply, r, [{"state": "skipped", "text": "No documents were searched: this is not a question about them."}, {"state": "done" if how in ("fixed", "model") else "failed", "text": why}], tid, limited=not st.provider and r["sort"] == "small talk")
     last = next(h for h in reversed(history) if h.get("facts"))

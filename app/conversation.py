@@ -20,7 +20,7 @@ ACK = r"(?:ok(?:ay)?|got it|i see|understood|alright|all right|cool|nice|great|p
 FEEL = r"(?:how are you(?: doing)?(?: today)?|how(?:'s| is) it going|how do you do|what(?:'s| is) up|sup|nice to meet you|(?:are|r) you (?:there|ok|okay|awake|a (?:bot|robot|human|person|real person|machine|computer|ai)|real|human))"
 HELP = r"(?:(?:so )?(?:what (?:can|could|do) you (?:do|help(?: me)? with|know)(?: for me)?|what are you(?: (?:for|able to do))?|who are you|what(?:'s| is) your (?:name|purpose|job)|how (?:do|can|should) (?:i|you|we) (?:use (?:you|this|it)|work|get started|start)|how does this work|can you help(?: me)?(?: with (?:something|this))?|help(?: me)?(?: please)?|i need (?:some )?help|introduce yourself|tell me about yourself|what should i ask(?: you)?|what kind of questions can i ask(?: you)?))"
 SOCIAL = [("greeting", GREET), ("thanks", THANKS), ("goodbye", BYE), ("help", HELP), ("small talk", FEEL), ("acknowledgement", ACK)]
-LEAD = re.compile(rf"^(?:(?:{GREET}|{THANKS}|{ACK}|{FEEL})\b{P}\??{P}|(?:and|so|also|but|then|now)\b{P}(?=\w+ \w+ \w+))+", re.I)
+LEAD = re.compile(rf"^(?:(?:{GREET}|{THANKS}|{FEEL}|{ACK}(?=\s*[,.!:;]))\b{P}\??{P}|(?:and|so|also|but|then|now)\b{P}(?=\w+ \w+ \w+))+", re.I)
 CHAT = re.compile(r"^(?:i(?:'m| am|'ve| have| feel| love| like| hate| think| was| will|'ll| had)\b(?!.*\b(?:question|need to know|want to know|looking for|wonder)\b)|you(?:'re| are)\b|my (?:name|day|weekend|boss|dog|cat)\b|(?:tell|sing|write|make)(?: me)?(?: up)? (?:a |an |some )?(?:\w+ )?(?:joke|story|poem|song)\b|let's (?:chat|talk)\b|good luck|happy \w+|congrat|sorry\b|it'?s (?:raining|sunny|hot|cold|late|friday|monday))", re.I)
 LANGS = "english|german|french|spanish|italian|portuguese|dutch|hindi|marathi|gujarati|tamil|telugu|bengali|punjabi|urdu|arabic|chinese|japanese|korean|russian|polish|turkish|swedish|danish|norwegian|finnish|greek|czech|hungarian|romanian|ukrainian|vietnamese|thai|indonesian"
 THAT = r"(?:it|that|this|(?:the|your|that|this) (?:last |previous )?(?:answer|reply|response|text|one|message))"
@@ -39,6 +39,27 @@ def _whole(pattern, text):
     return re.fullmatch(rf"{P}(?:{pattern}){P}\??{P}", text, re.I)
 
 
+# Words that carry no topic. A message made only of these, without a question, is small talk however it is put together.
+LIGHT = set("""thanks thank thankyou thx ty cheers appreciate appreciated appreciation grateful help helps helped helpful useful great good nice perfect cool awesome excellent wonderful fantastic amazing brilliant lovely super
+fine ok okay alright right sure yes yeah yep no nope got understood understand clear makes sense works worked work working job done well answer answers answered answering reply response info information explanation explaining
+bye goodbye later soon tomorrow tonight day evening night weekend see ya take care really very quite pretty much lot lots bunch again back need needed exactly precisely correct true wow haha lol love loved like liked
+enough today now everything anything nothing else please sorry worries problem welcome hello hi hey friend mate buddy bot assistant man guys folks quick quickly fast kind kindly just still always best impressive solved sorted helping ill thatll thats whats youre im ive its dont be been am anyway anyways hm hmm mm mhm u ur np""".split())
+OPENERS = re.compile(r"^(?:ok(?:ay)?[\s,.!]+|great[\s,.!]+|no[\s,.!]+)?(?:many )?(?:thanks|thank you|thx|cheers) (?:so much |a lot |very much )?for\b", re.I)
+
+
+def light(t):
+    """Small talk by its words: 'Thanks, that helps!', 'great answer, have a good one', 'perfect, exactly what I needed'."""
+    if "?" in t:
+        return None
+    words = [w.replace("'", "") for w in re.findall(r"[a-z']+|\d+", t.lower())]
+    if not words or len(words) > 16 or not any(w in LIGHT for w in words) or any(w not in LIGHT and w not in STOP for w in words):
+        return "thanks" if OPENERS.match(t) and not ASKS.search(OPENERS.sub("", t)) and len(words) <= 16 else None
+    if re.match(r"^(?:what|who|where|when|why|how|which|can|could|would|do|does|is|are)\b", t, re.I):
+        return None
+    has = set(words)
+    return "thanks" if has & {"thanks", "thank", "thx", "ty", "cheers", "appreciate", "appreciated", "grateful"} else "goodbye" if has & {"bye", "goodbye", "later"} or {"see", "soon"} <= has else "acknowledgement"
+
+
 def route(text, history):
     """{kind, reason, question?, ...}. kind: chat | change | question | clarify. history: earlier turns, oldest first."""
     t = re.sub(r"\s+", " ", text).strip()
@@ -46,6 +67,8 @@ def route(text, history):
     for name, pat in SOCIAL:
         if _whole(pat, t) or (name != "help" and _whole(rf"(?:{'|'.join(p for _, p in SOCIAL)})(?:{P}(?:{'|'.join(p for _, p in SOCIAL)}))+", t) and re.match(pat, t, re.I)):
             return {"kind": "chat", "sort": name, "reason": {"help": "a question about what I can do"}.get(name, f"{'an' if name[0] in 'ao' else 'a'} {name}")}
+    if sort := light(t):
+        return {"kind": "chat", "sort": sort, "reason": {"thanks": "a thank you", "goodbye": "a goodbye"}.get(sort, "an acknowledgement")}
     lead = LEAD.match(t)
     rest = t[lead.end():].strip() if lead else t
     greeted = bool(lead and rest and re.match(rf"^(?:{GREET}|{THANKS}|{FEEL})", t, re.I))
@@ -148,7 +171,8 @@ def new_facts(reply, *known):
 def chat(text, history, sort, agent, st):
     """(reply, how). Without a model, or if the model breaks the rules, a fixed reply."""
     fixed = FIXED[sort]
-    if not st.provider:
+    # a greeting or a thank you does not need a model, which can take half a minute on a slow computer
+    if not st.provider or sort in ("greeting", "thanks", "goodbye", "acknowledgement"):
         return fixed, "fixed"
     talk = "\n".join(f"User: {h['question']}\nAssistant: {h['answer'][:300]}" for h in history[-3:] if h.get("answer"))
     try:
@@ -180,9 +204,22 @@ def reword(facts, instruction, agent, st, question=""):
     body = "\n".join(f"- {t} [{n}]" for t, n in facts)
     out = json.loads(complete_json(st.provider, st.model, STYLE + _role(agent), f"Question: {question}\nStatements:\n{body}\n\nTask: {instruction}", REPLY, st.base_url))["reply"].strip()
     with span("check_wording", "conversation") as s:
-        problem = check_wording(out, facts, question + " " + instruction)
+        problem = check_wording(out, facts, question + " " + instruction) or lost_answer(out, facts, question)
         s.set(problem=problem)
     return (None, problem) if problem else (out, None)
+
+
+REFUSES = re.compile(r"\b(?:can ?not|can't|unable to|won't|don't know how to) (?:answer|help|say|tell|provide|do that)|\blook (?:it|that|this) up\b|\bcheck the documents?\b|\bi (?:do not|don't) (?:know|have)\b", re.I)
+
+
+def lost_answer(out, facts, question):
+    """A rewording that refuses, or that no longer contains what the facts add to the question, is not an answer."""
+    source = " ".join(t for t, _ in facts)
+    if REFUSES.search(out) and not REFUSES.search(source):
+        return "the model refused although the answer is in the documents"
+    asked, low = question.lower(), re.sub(r"[\s,.]", "", out.lower())
+    keys = [n for s in sentences(source) for k, n in entities_in("x " + s).items() if k not in asked] + sorted(numbers(source) - numbers(question))
+    return "the new wording left the answer out" if keys and not any(re.sub(r"[\s,.]", "", k.lower()) in low for k in keys) else None
 
 
 def check_wording(out, facts, allowed=""):

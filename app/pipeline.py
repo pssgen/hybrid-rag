@@ -5,7 +5,7 @@ import math
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import generation as gen, query as qy, reranking as rr, retrieval as rt, tableqa, verification as ver
+from . import compare, generation as gen, query as qy, reranking as rr, retrieval as rt, tableqa, verification as ver
 from .db import run
 from .entities import entities_in, sentences
 from .indexing import ensure_profile, missing_documents, profile_id
@@ -204,8 +204,10 @@ class Retrieval:
     def _read(self):
         self.spans = gen.read_spans(self.answer_q, self.ctx, self.cfg.top_k)
         t, a = current(), self.spans[0] if self.spans else None
-        if t is not None and t.emit and a and a["margin"] > 0 and not self.st.provider and not qy.is_open(self.q):
-            t.emit("draft", {"text": a["answer"], "title": self.ctx[a["source"] - 1]["title"]})
+        if t is not None and t.emit and a and a["margin"] > 0 and not qy.is_open(self.q):
+            h = self.ctx[a["source"] - 1]
+            # with a model, the sentence itself: it stands on its own while the written answer is prepared
+            t.emit("draft", {"text": gen.quote_in(a["sentence"], h["text"]) or a["answer"] if self.st.provider else a["answer"], "title": h["title"], "quote": bool(self.st.provider)})
 
 
 def tables_for(hits):
@@ -285,20 +287,26 @@ def answer_question(r: Retrieval, provider):
     """-> the answer payload. Only verified claims are ever shown as the answer."""
     st, q = r.st, r.answer_q
     table, claims, short, rejected, method, error = None, [], "", [], provider, None
-    missing = r.sufficiency["missing_identifiers"]
+    missing, versus = r.sufficiency["missing_identifiers"], None
     if r.ctx and not missing:
         table, claims = _table_claims(r)
+        versus = None if table else compare.solve(r.q, r.ctx)
         if table:
             short, method = table["answer"], "table"
+        elif versus and "answer" in versus:
+            short, method = versus["answer"], "comparison"
+            claims = [{"text": f["sentence"], "source": f["source"], "quote": f["sentence"], "span": f["shown"]} for f in versus["facts"]]
+        elif versus:
+            pass  # one of the two values is not in the documents; the reason is given below
         elif provider == "extractive":
             short, claims = _quoted(r, rejected)
         else:
             claims = gen.llm_answer(st, r.q, r.ctx)
         if not table and claims:
             claims = ver.verify(claims, r.ctx, r.q, st.verify_entailment)
-        sure = r.spans[0] if r.spans and r.spans[0]["margin"] > 4 and not qy.is_open(q) else None
+        sure = None if versus else r.spans[0] if r.spans and r.spans[0]["margin"] > 4 and not qy.is_open(q) else None
         told = " ".join(c["text"] for c in claims if c["status"] == "verified").lower()
-        if provider == "model" and not table and sure and any(c["status"] != "verified" for c in claims) and sure["answer"].lower() not in told:
+        if provider == "model" and not table and sure and (not told or any(c["status"] != "verified" for c in claims)) and sure["answer"].lower() not in told:
             # the model's statement failed its check, but the sentence that answers the question is known: quote it instead
             extra = [c for c in ver.verify(_quoted(r, [])[1], r.ctx, r.q, st.verify_entailment) if c["status"] == "verified" and c["text"] not in told]
             claims += [{**c, "method": "quote"} for c in extra if sure["answer"].lower() in c["text"].lower()]
@@ -316,6 +324,10 @@ def answer_question(r: Retrieval, provider):
         reason = f"Nothing in the documents mentions {', '.join(missing)}."
     elif not r.ctx:
         reason = "No passage matched the question."
+    elif versus and "missing" in versus:
+        reason = versus["missing"]
+    elif provider == "model" and method == "model" and good and not qy.is_open(q) and not any(qy.fits(r.q, c["text"], c["text"]) for c in good):
+        reason = "The passages mention this, but not what was asked about it."
     elif not claims:
         reason = "No passage states an answer."
     elif not good:

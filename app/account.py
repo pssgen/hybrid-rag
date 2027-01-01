@@ -47,10 +47,12 @@ def account(t, r, res):
     if res["method"] == "table" and res["claims"]:
         c = res["claims"][0]
         add("done", f"{'Read the value from' if c['operation'] == 'lookup' else 'Calculated the answer from'} {_n(len(c['cells']), 'table cell')} and repeated it as a check.")
+    elif res["method"] == "comparison" and res["claims"]:
+        add("done", "Took one value for each side from a sentence about exactly that thing, and calculated the difference.")
     elif any(s.name == "table_reasoning" and s.attrs.get("tables") for s in t.spans):
         add("skipped", "No table calculation: the question does not match the rows and columns of the tables found.")
     if any(c.get("method") == "quote" for c in res["claims"]):
-        add("done", "A statement of the model failed its check, so the sentence that answers the question was quoted instead.")
+        add("done", "The model gave no statement that passed the checks, so the sentence that answers the question was quoted instead.")
     if d.get("llm_error"):
         add("failed", f"The language model could not be used: {d['llm_error']} The sources are quoted instead.")
     elif res["claims"] and res["method"] == "extractive":

@@ -93,3 +93,69 @@ def test_mean_as_a_verb_is_not_an_average():
 def test_open_questions():
     from app.query import is_open
     assert is_open("Why did it fail?") and is_open("How are updates released?") and not is_open("How many robots are there?") and not is_open("Who leads it?")
+
+
+@pytest.mark.parametrize("q,answer,sentence,ok", [
+    ("What is the price of the K7 lantern?", "2.4 kg", "The K7 weighs 2.4 kg.", False), ("What is the price of the K7?", "24 euros", "It costs 24 euros.", True), ("What is the unit cost?", "48.5", "Unit cost (EUR): 48.5", True),
+    ("How much does the K7 cost?", "31 hours", "It runs for 31 hours.", False), ("How long does the K7 run?", "31 hours", "It runs for 31 hours.", True), ("How long does the K7 run?", "2.4 kg", "It weighs 2.4 kg.", False),
+    ("How heavy is it?", "2.4 kg", "It weighs 2.4 kg.", True), ("How heavy is it?", "31 hours", "It runs for 31 hours.", False), ("When was it released?", "2.4 kg", "It weighs 2.4 kg.", False), ("When was it released?", "4 March 2025", "Released on 4 March 2025.", True),
+    ("Who founded it?", "1987", "Founded in 1987.", False), ("Who founded it?", "Mara Zarnok", "Mara Zarnok founded it.", True), ("What is the maximum temperature?", "28 degrees", "The maximum is 28 degrees.", True), ("What is the maximum temperature?", "2 metres", "Keep 2 metres away.", False),
+    ("What colour is the HX-350?", "Tampere", "HX-350 in Tampere", False), ("What is the top speed?", "1.8 metres per second", "a top speed of 1.8 metres per second", True), ("What is the top speed?", "1,200 kg", "a payload of 1,200 kg", False),
+    ("What percentage passed?", "96%", "96% passed", True), ("What percentage passed?", "24", "24 attended", False), ("What is the phone number?", "2244", "phone 2244", True), ("What is the capital?", "Brno", "Brno", True)])
+def test_answer_has_the_kind_that_was_asked_for(q, answer, sentence, ok):
+    from app.query import fits
+    assert fits(q, answer, sentence) is ok
+
+
+def psg(text, heading="Products", title="Lanterns"):
+    return {"kind": "text", "heading": heading, "title": title, "text": text}
+
+
+K = [psg("The Model K7 lantern weighs 2.4 kg and runs for 31 hours. The Model K9 lantern weighs 3.1 kg and runs for 52 hours.")]
+
+
+@pytest.mark.parametrize("q,answer", [
+    ("Which lantern runs longer, the K7 or the K9, and by how many hours?", "K9, by 21 hours"), ("Which is heavier, the K7 or the K9?", "K9, by 0.7 kg"), ("Is the K7 lighter than the K9?", "K7, by 0.7 kg"),
+    ("What is the difference in weight between the K7 and the K9?", "0.7 kg (K7: 2.4 kg, K9: 3.1 kg)"), ("How many hours longer does the K9 run than the K7?", "K9, by 21 hours")])
+def test_comparisons_are_calculated(q, answer):
+    from app import compare
+    assert compare.solve(q, K)["answer"] == answer
+
+
+def test_comparison_says_what_is_missing():
+    from app import compare
+    assert "no price for K7 or K9" in compare.solve("Which is cheaper, the K7 or the K9?", K)["missing"]
+    assert "no weight for K11" in compare.solve("Which is heavier, the K7 or the K11?", K)["missing"]
+    two = K + [psg("The K7 lantern weighs 5 kg.", "Old data")]
+    assert "different weight values (K7: 2.4 kg or 5 kg" in compare.solve("Which is heavier, the K7 or the K9?", two)["missing"]
+    assert compare.solve("What is the weight of the K7?", K) is None
+
+
+def test_comparison_converts_units():
+    from app import compare
+    r = compare.solve("Which lasts longer, the A1 or the B2?", [psg("The A1 battery lasts 90 minutes.", ""), psg("The B2 battery lasts 2 hours.", "")])
+    assert r["answer"] == "B2, by 30 minutes"
+
+
+def test_comparison_stands_when_all_sources_agree_on_the_winner():
+    from app import compare
+    r = compare.solve("Which is heavier, the K7 or the K9?", K + [psg("The K7 lantern weighs 2 kg.", "Old data")])
+    assert r["answer"].startswith("K9 (K7: 2.4 kg or 2 kg; K9: 3.1 kg") and len(r["facts"]) >= 2
+
+
+def test_comparison_reads_numbers_written_as_words():
+    from app import compare
+    assert compare.solve("Which runs longer, the A1 or the B2?", [psg("The A1 lasts about ten hours per charge.", ""), psg("B2 runs for six hours.", "")])["answer"] == "A1, by 4 hours"
+
+
+def test_value_must_stand_in_the_same_clause_and_passage_on_topic():
+    from app.query import fits, on_topic
+    assert not fits("What is the payload of Pico?", "38 kg", "Pico does not lift anything and weighs only 38 kg.")
+    assert fits("What is the payload of the HX-200?", "1,200 kg", "The HX-200 has a rated payload of 1,200 kg and a top speed of 1.8 metres per second.")
+    assert not on_topic("How many people work in Lisbon?", "Annual report. The company employed 412 people.") and on_topic("How many people work there?", "anything")
+
+
+def test_unmentioned_column_is_not_ranked():
+    t = make_table([["id", "model", "battery_cycles"], ["R-201", "HX-200", "412"], ["R-202", "HX-200", "97"]], title="robots")
+    assert solve("What is the top speed of the HX-200?", t) is None
+    assert solve("Which HX-200 has the highest battery cycles?", t)["answer"] == "R-201"

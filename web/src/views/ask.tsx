@@ -130,7 +130,7 @@ function Turn({ t, retry }: { t: Any; retry: () => void }) {
 /** What is known so far: where the answer probably is, then a first reading of it, until the checks are done. */
 const Waiting = ({ t }: { t: Any }) => (
   <div className="space-y-3">
-    {t.draft && <p className="text-lg leading-relaxed text-muted-foreground break-words">{t.draft.text}</p>}
+    {t.draft && (t.draft.quote ? <blockquote className="border-l-2 pl-3 break-words"><p className="text-lg leading-relaxed">{t.draft.text}</p><footer className="text-sm text-muted-foreground">{t.draft.title}</footer></blockquote> : <p className="text-lg leading-relaxed text-muted-foreground break-words">{t.draft.text}</p>)}
     <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Spinner />{t.stage}</p>
     {t.sources?.length > 0 && <ul className="divide-y rounded-lg border text-sm">{t.sources.map((s: Any, i: number) => <li key={i} className="truncate px-3 py-2.5 text-muted-foreground">{[s.title, (s.heading || "").split(" > ").at(-1), s.page ? `page ${s.page}` : ""].filter((x, j, a) => x && a.indexOf(x) === j).join(", ")}</li>)}</ul>}
   </div>

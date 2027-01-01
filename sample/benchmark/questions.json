@@ -1167,5 +1167,165 @@
   "q": "What colour is the HX-350?",
   "evidence": [],
   "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "What is the weight of the HX-350?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "What is the price of Pico?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "When was Pico released?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "Who designed the Atlas logo?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "What is the height of the HX-200?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "What is the phone number of Freya Lindqvist?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "How much does a Brightmart contract cost?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "What is the budget of Team Falcon?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "How old is Marta Kowalczyk?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "What colour is Pico?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "What temperature can the HX-200 operate in?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "How many people work in Lisbon?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "What is the payload of Pico?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "When did Hana Sato join the company?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "What is the serial number of the HX-200?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "near-miss",
+  "q": "What percentage of tickets are Severity 1?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "comparison",
+  "q": "Which carries more, the HX-200 or the HX-350, and by how much?",
+  "evidence": [
+   {
+    "doc": "Products",
+    "contains": [
+     "payload of 1,200 kg"
+    ]
+   },
+   {
+    "doc": "Products",
+    "contains": [
+     "carries up to 3,500 kg"
+    ]
+   }
+  ],
+  "answer": "HX-350",
+  "conflict": true
+ },
+ {
+  "split": "dev",
+  "type": "comparison",
+  "q": "Which runs longer per charge, the HX-200 or Pico?",
+  "evidence": [
+   {
+    "doc": "Products",
+    "contains": [
+     "about ten hours per charge"
+    ]
+   },
+   {
+    "doc": "Products",
+    "contains": [
+     "Pico runs for six hours"
+    ]
+   }
+  ],
+  "answer": "HX-200"
+ },
+ {
+  "split": "dev",
+  "type": "comparison",
+  "q": "Which is cheaper, the HX-200 or the HX-350?",
+  "evidence": [],
+  "answer": null
  }
 ]

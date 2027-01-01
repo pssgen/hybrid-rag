@@ -78,7 +78,8 @@ def solve(question, table):
     partial = sorted((c for c, s in col.items() if 0 < s < 1), key=lambda c: -col[c])
     value_cols = [c for c in full if n_col[c]] or [c for c in partial if n_col[c] and col[c] == col[partial[0]]]
     only_num = [c for c in range(len(H)) if n_col[c]]
-    if not value_cols and len(only_num) == 1 and op != "lookup":
+    # the only number column stands in only if the question names nothing else: 'top speed' is not about battery cycles
+    if not value_cols and len(only_num) == 1 and op != "lookup" and q <= about:
         value_cols = only_num
     name = lambda i: next((rows[i][c] for c in labels if rows[i][c]), f"row {i + 1}")
     unit = lambda c: table["units"].get(H[c], "")
