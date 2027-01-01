@@ -1,0 +1,26 @@
+{
+ "fleet": {
+  "heartbeat_seconds": 12,
+  "map_max_age_minutes": 15
+ },
+ "robots": [
+  {
+   "id": "R-201",
+   "model": "HX-200",
+   "site": "Oslo",
+   "battery_cycles": 412
+  },
+  {
+   "id": "R-202",
+   "model": "HX-200",
+   "site": "Basel",
+   "battery_cycles": 97
+  },
+  {
+   "id": "R-350",
+   "model": "HX-350",
+   "site": "Tampere",
+   "battery_cycles": 655
+  }
+ ]
+}

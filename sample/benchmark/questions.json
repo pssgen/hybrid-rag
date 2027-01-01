@@ -1,0 +1,1171 @@
+[
+ {
+  "split": "phase1",
+  "type": "exact",
+  "q": "What does error E-309 mean?",
+  "evidence": [
+   {
+    "doc": "Support",
+    "contains": [
+     "E-309 means"
+    ]
+   }
+  ],
+  "answer": "battery contactor"
+ },
+ {
+  "split": "phase1",
+  "type": "exact",
+  "q": "Which standard are driverless vehicles certified against?",
+  "evidence": [
+   {
+    "doc": "Safety",
+    "contains": [
+     "ISO 3691-4"
+    ]
+   }
+  ],
+  "answer": "ISO 3691-4"
+ },
+ {
+  "split": "phase1",
+  "type": "exact",
+  "q": "What caused INC-4502?",
+  "evidence": [
+   {
+    "doc": "Incidents",
+    "contains": [
+     "expired TLS certificate"
+    ]
+   }
+  ],
+  "answer": "TLS certificate"
+ },
+ {
+  "split": "phase1",
+  "type": "exact",
+  "q": "What is the payload of the HX-350?",
+  "evidence": [
+   {
+    "doc": "Products",
+    "contains": [
+     "carries up to 3,500 kg"
+    ]
+   }
+  ],
+  "answer": "3,500 kg"
+ },
+ {
+  "split": "phase1",
+  "type": "exact",
+  "q": "What should I do about code E-117?",
+  "evidence": [
+   {
+    "doc": "Support",
+    "contains": [
+     "E-117 means"
+    ]
+   }
+  ],
+  "answer": "wip"
+ },
+ {
+  "split": "phase1",
+  "type": "exact",
+  "q": "Who led the Series C round?",
+  "evidence": [
+   {
+    "doc": "Company",
+    "contains": [
+     "led by Northgate Capital"
+    ]
+   }
+  ],
+  "answer": "Northgate Capital"
+ },
+ {
+  "split": "phase1",
+  "type": "paraphrase",
+  "q": "How much time off do new mothers and fathers get?",
+  "evidence": [
+   {
+    "doc": "Policies",
+    "contains": [
+     "20 weeks at full salary"
+    ]
+   }
+  ],
+  "answer": "20 weeks"
+ },
+ {
+  "split": "phase1",
+  "type": "paraphrase",
+  "q": "How fast does a robot halt when someone steps in front of it?",
+  "evidence": [
+   {
+    "doc": "Safety",
+    "contains": [
+     "within 300 milliseconds"
+    ]
+   }
+  ],
+  "answer": "300 milliseconds"
+ },
+ {
+  "split": "phase1",
+  "type": "paraphrase",
+  "q": "How long are pictures taken in shops retained?",
+  "evidence": [
+   {
+    "doc": "Architecture",
+    "contains": [
+     "erased after 30 days"
+    ]
+   }
+  ],
+  "answer": "30 days"
+ },
+ {
+  "split": "phase1",
+  "type": "paraphrase",
+  "q": "What is the API rate limit?",
+  "evidence": [
+   {
+    "doc": "Architecture",
+    "contains": [
+     "600 requests per minute"
+    ]
+   }
+  ],
+  "answer": "600"
+ },
+ {
+  "split": "phase1",
+  "type": "paraphrase",
+  "q": "Can I do my job from abroad?",
+  "evidence": [
+   {
+    "doc": "Policies",
+    "contains": [
+     "Working from another country"
+    ]
+   }
+  ],
+  "answer": "20 days"
+ },
+ {
+  "split": "phase1",
+  "type": "paraphrase",
+  "q": "How are software updates gradually released and rolled back?",
+  "evidence": [
+   {
+    "doc": "Architecture",
+    "contains": [
+     "five percent of sites"
+    ]
+   }
+  ],
+  "answer": "five percent"
+ },
+ {
+  "split": "phase1",
+  "type": "paraphrase",
+  "q": "Are worn out wheels replaced for free?",
+  "evidence": [
+   {
+    "doc": "Support",
+    "contains": [
+     "other wearing parts are excluded"
+    ]
+   }
+  ],
+  "answer": "excluded"
+ },
+ {
+  "split": "phase1",
+  "type": "paraphrase",
+  "q": "How quickly will someone react if our whole site is down?",
+  "evidence": [
+   {
+    "doc": "Support",
+    "contains": [
+     "respond within 15 minutes"
+    ]
+   }
+  ],
+  "answer": "15 minutes"
+ },
+ {
+  "split": "phase1",
+  "type": "multi-hop",
+  "q": "Who leads the team that designed the HX-200?",
+  "evidence": [
+   {
+    "doc": "Products",
+    "contains": [
+     "designed by Team Falcon"
+    ]
+   },
+   {
+    "doc": "Teams",
+    "contains": [
+     "led by Marta Kowalczyk"
+    ]
+   }
+  ],
+  "answer": "Marta Kowalczyk"
+ },
+ {
+  "split": "phase1",
+  "type": "multi-hop",
+  "q": "Who leads the team that created Pico?",
+  "evidence": [
+   {
+    "doc": "Products",
+    "contains": [
+     "created by Team Wren"
+    ]
+   },
+   {
+    "doc": "Teams",
+    "contains": [
+     "Its lead is Daniel Osei"
+    ]
+   }
+  ],
+  "answer": "Daniel Osei"
+ },
+ {
+  "split": "phase1",
+  "type": "multi-hop",
+  "q": "Who is the account manager of the customer affected by INC-4471?",
+  "evidence": [
+   {
+    "doc": "Incidents",
+    "contains": [
+     "warehouse of Nordlys Logistics"
+    ]
+   },
+   {
+    "doc": "Customers",
+    "contains": [
+     "The account manager is Freya Lindqvist. Their contract"
+    ]
+   }
+  ],
+  "answer": "Freya Lindqvist"
+ },
+ {
+  "split": "phase1",
+  "type": "multi-hop",
+  "q": "Who is the account manager for the customer whose HX-350 battery overheated?",
+  "evidence": [
+   {
+    "doc": "Incidents",
+    "contains": [
+     "paper mill run by Silvapulp"
+    ]
+   },
+   {
+    "doc": "Customers",
+    "contains": [
+     "account manager is Jonas Meyer"
+    ]
+   }
+  ],
+  "answer": "Jonas Meyer"
+ },
+ {
+  "split": "phase1",
+  "type": "multi-hop",
+  "q": "In which city is the team that maintains Waypoint based?",
+  "evidence": [
+   {
+    "doc": "Architecture",
+    "contains": [
+     "Waypoint is maintained by Team Falcon"
+    ]
+   },
+   {
+    "doc": "Teams",
+    "contains": [
+     "is based in Brno"
+    ]
+   }
+  ],
+  "answer": "Brno"
+ },
+ {
+  "split": "phase1",
+  "type": "multi-hop",
+  "q": "Who leads the team that develops Atlas Fleet Manager?",
+  "evidence": [
+   {
+    "doc": "Products",
+    "contains": [
+     "developed by Team Kestrel"
+    ]
+   },
+   {
+    "doc": "Teams",
+    "contains": [
+     "led by Hana Sato"
+    ]
+   }
+  ],
+  "answer": "Hana Sato"
+ },
+ {
+  "split": "phase1",
+  "type": "multi-hop",
+  "q": "In what country is the chain where Pico miscounted stock?",
+  "evidence": [
+   {
+    "doc": "Incidents",
+    "contains": [
+     "at Brightmart stores"
+    ]
+   },
+   {
+    "doc": "Customers",
+    "contains": [
+     "grocery chain in Portugal"
+    ]
+   }
+  ],
+  "answer": "Portugal"
+ },
+ {
+  "split": "phase1",
+  "type": "multi-hop",
+  "q": "What did the person Luca Ferri reports to do before joining?",
+  "evidence": [
+   {
+    "doc": "Teams",
+    "contains": [
+     "reports directly to Priya Raman"
+    ]
+   },
+   {
+    "doc": "Company",
+    "contains": [
+     "leading autonomy research"
+    ]
+   }
+  ],
+  "answer": "autonomy research"
+ },
+ {
+  "split": "phase1",
+  "type": "unanswerable",
+  "q": "What is the boiling point of mercury?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "phase1",
+  "type": "unanswerable",
+  "q": "Who won the 2018 football world cup?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "phase1",
+  "type": "unanswerable",
+  "q": "What is the share price of Meridian Robotics?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "phase1",
+  "type": "unanswerable",
+  "q": "What is the retail price of the HX-200?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "table",
+  "q": "What was the 2024 revenue of heavy haulers?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "Heavy haulers",
+     "31.0"
+    ]
+   }
+  ],
+  "answer": "31.0"
+ },
+ {
+  "split": "test",
+  "type": "table",
+  "q": "What was the 2023 operating margin of software subscriptions?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "Software subscriptions",
+     "34.0%"
+    ]
+   }
+  ],
+  "answer": "34.0%"
+ },
+ {
+  "split": "test",
+  "type": "table",
+  "q": "Which segment had the highest 2024 revenue?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "Pallet movers",
+     "74.9"
+    ]
+   }
+  ],
+  "answer": "Pallet movers"
+ },
+ {
+  "split": "dev",
+  "type": "table",
+  "q": "Which segment had the lowest 2024 operating margin?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "Shelf scanners",
+     "-8.2%"
+    ]
+   }
+  ],
+  "answer": "Shelf scanners"
+ },
+ {
+  "split": "test",
+  "type": "table",
+  "q": "What is the difference in 2024 revenue between pallet movers and shelf scanners?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "Pallet movers",
+     "74.9",
+     "12.1"
+    ]
+   }
+  ],
+  "answer": "62.8"
+ },
+ {
+  "split": "test",
+  "type": "multi-page table",
+  "q": "How many robots are installed at Lyon North?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "Lyon North",
+     "73"
+    ]
+   }
+  ],
+  "answer": "73"
+ },
+ {
+  "split": "dev",
+  "type": "multi-page table",
+  "q": "What is the uptime at Malmo Central?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "Malmo Central",
+     "91.7"
+    ]
+   }
+  ],
+  "answer": "91.7"
+ },
+ {
+  "split": "test",
+  "type": "multi-page table",
+  "q": "Which site has the lowest uptime?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "Malmo Central",
+     "91.7"
+    ]
+   }
+  ],
+  "answer": "Malmo Central"
+ },
+ {
+  "split": "dev",
+  "type": "document",
+  "q": "How many people did the company employ at the end of 2024?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "412 people"
+    ]
+   }
+  ],
+  "answer": "412"
+ },
+ {
+  "split": "test",
+  "type": "document",
+  "q": "Why will no dividend be paid?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "dividend will not be paid"
+    ]
+   }
+  ],
+  "answer": "Ostrava"
+ },
+ {
+  "split": "test",
+  "type": "document",
+  "q": "Who is the sole supplier of laser scanners?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "Optivance, a company based in Graz"
+    ]
+   }
+  ],
+  "answer": "Optivance"
+ },
+ {
+  "split": "dev",
+  "type": "document",
+  "q": "How much was spent on research?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "19.2 million euros"
+    ]
+   }
+  ],
+  "answer": "19.2 million"
+ },
+ {
+  "split": "test",
+  "type": "image",
+  "q": "How many customer complaints were there in Q4?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "Customer complaints",
+     "16"
+    ]
+   }
+  ],
+  "answer": "16"
+ },
+ {
+  "split": "dev",
+  "type": "scanned",
+  "q": "Who carried out the inspection at the Porto depot?",
+  "evidence": [
+   {
+    "doc": "inspection_scan",
+    "contains": [
+     "Beatriz Nogueira"
+    ]
+   }
+  ],
+  "answer": "Beatriz Nogueira"
+ },
+ {
+  "split": "test",
+  "type": "scanned",
+  "q": "When must the worn belt be replaced?",
+  "evidence": [
+   {
+    "doc": "inspection_scan",
+    "contains": [
+     "1 December 2024"
+    ]
+   }
+  ],
+  "answer": "1 December 2024"
+ },
+ {
+  "split": "test",
+  "type": "scanned table",
+  "q": "What was the measured drive belt tension?",
+  "evidence": [
+   {
+    "doc": "inspection_scan",
+    "contains": [
+     "Drive belt tension",
+     "212"
+    ]
+   }
+  ],
+  "answer": "212"
+ },
+ {
+  "split": "dev",
+  "type": "scanned table",
+  "q": "What is the limit for battery resistance?",
+  "evidence": [
+   {
+    "doc": "inspection_scan",
+    "contains": [
+     "Battery resistance",
+     "2.5"
+    ]
+   }
+  ],
+  "answer": "2.5"
+ },
+ {
+  "split": "test",
+  "type": "image",
+  "q": "What is the maximum temperature in the charging room?",
+  "evidence": [
+   {
+    "doc": "charging_room_notice",
+    "contains": [
+     "28 degrees"
+    ]
+   }
+  ],
+  "answer": "28"
+ },
+ {
+  "split": "dev",
+  "type": "image",
+  "q": "Which extension should leaks be reported to?",
+  "evidence": [
+   {
+    "doc": "charging_room_notice",
+    "contains": [
+     "5512"
+    ]
+   }
+  ],
+  "answer": "5512"
+ },
+ {
+  "split": "test",
+  "type": "document",
+  "q": "How much notice is needed to end the Optivance agreement?",
+  "evidence": [
+   {
+    "doc": "supplier_agreement",
+    "contains": [
+     "90 days written notice"
+    ]
+   }
+  ],
+  "answer": "90 days"
+ },
+ {
+  "split": "dev",
+  "type": "table",
+  "q": "What is the price of Model LX-20 for 50 to 199 units?",
+  "evidence": [
+   {
+    "doc": "supplier_agreement",
+    "contains": [
+     "50 to 199 units",
+     "1,210"
+    ]
+   }
+  ],
+  "answer": "1,210"
+ },
+ {
+  "split": "test",
+  "type": "table",
+  "q": "What is the price of Model LX-10 for 200 units and more?",
+  "evidence": [
+   {
+    "doc": "supplier_agreement",
+    "contains": [
+     "200 units and more",
+     "720"
+    ]
+   }
+  ],
+  "answer": "720"
+ },
+ {
+  "split": "test",
+  "type": "table",
+  "q": "How many MR-1004 are in stock?",
+  "evidence": [
+   {
+    "doc": "operations_workbook",
+    "contains": [
+     "MR-1004",
+     "8"
+    ]
+   }
+  ],
+  "answer": "8"
+ },
+ {
+  "split": "dev",
+  "type": "table",
+  "q": "What is the unit cost of the wheel encoder?",
+  "evidence": [
+   {
+    "doc": "operations_workbook",
+    "contains": [
+     "Wheel encoder",
+     "76.25"
+    ]
+   }
+  ],
+  "answer": "76.25"
+ },
+ {
+  "split": "test",
+  "type": "table",
+  "q": "Which course had the lowest pass rate?",
+  "evidence": [
+   {
+    "doc": "operations_workbook",
+    "contains": [
+     "Advanced diagnostics",
+     "78%"
+    ]
+   }
+  ],
+  "answer": "Advanced diagnostics"
+ },
+ {
+  "split": "dev",
+  "type": "table",
+  "q": "What is the average number of attendees across courses?",
+  "evidence": [
+   {
+    "doc": "operations_workbook",
+    "contains": [
+     "Forklift safety",
+     "24"
+    ]
+   }
+  ],
+  "answer": "20.5"
+ },
+ {
+  "split": "test",
+  "type": "document",
+  "q": "How many cases per hour does the gripper prototype pick?",
+  "evidence": [
+   {
+    "doc": "juniper_status",
+    "contains": [
+     "620 cases per hour"
+    ]
+   }
+  ],
+  "answer": "620"
+ },
+ {
+  "split": "dev",
+  "type": "document",
+  "q": "How long is the vacuum pump delay expected to last?",
+  "evidence": [
+   {
+    "doc": "juniper_status",
+    "contains": [
+     "six weeks"
+    ]
+   }
+  ],
+  "answer": "six weeks"
+ },
+ {
+  "split": "test",
+  "type": "table",
+  "q": "How much was spent on software in the Juniper budget?",
+  "evidence": [
+   {
+    "doc": "juniper_status",
+    "contains": [
+     "Software",
+     "710"
+    ]
+   }
+  ],
+  "answer": "710"
+ },
+ {
+  "split": "test",
+  "type": "table",
+  "q": "What was the total energy use in Brno?",
+  "evidence": [
+   {
+    "doc": "energy_use",
+    "contains": [
+     "42100",
+     "41200"
+    ]
+   }
+  ],
+  "answer": "168,000"
+ },
+ {
+  "split": "dev",
+  "type": "table",
+  "q": "How much energy did Lisbon use in March?",
+  "evidence": [
+   {
+    "doc": "energy_use",
+    "contains": [
+     "March",
+     "8200"
+    ]
+   }
+  ],
+  "answer": "8200"
+ },
+ {
+  "split": "test",
+  "type": "code",
+  "q": "What is the default job priority in assign_job?",
+  "evidence": [
+   {
+    "doc": "fleet_client.py",
+    "contains": [
+     "priority=5"
+    ]
+   }
+  ],
+  "answer": "5"
+ },
+ {
+  "split": "dev",
+  "type": "code",
+  "q": "What is the maximum delay in backoff_delay?",
+  "evidence": [
+   {
+    "doc": "fleet_client.py",
+    "contains": [
+     "limit=30"
+    ]
+   }
+  ],
+  "answer": "30"
+ },
+ {
+  "split": "test",
+  "type": "data",
+  "q": "How many battery cycles does robot R-350 have?",
+  "evidence": [
+   {
+    "doc": "robot_config",
+    "contains": [
+     "R-350",
+     "655"
+    ]
+   }
+  ],
+  "answer": "655"
+ },
+ {
+  "split": "dev",
+  "type": "data",
+  "q": "What is the heartbeat interval of the fleet?",
+  "evidence": [
+   {
+    "doc": "robot_config",
+    "contains": [
+     "heartbeat_seconds: 12"
+    ]
+   }
+  ],
+  "answer": "12"
+ },
+ {
+  "split": "test",
+  "type": "data",
+  "q": "How many minutes down did EV-902 cause?",
+  "evidence": [
+   {
+    "doc": "sensor_events",
+    "contains": [
+     "EV-902",
+     "21"
+    ]
+   }
+  ],
+  "answer": "21"
+ },
+ {
+  "split": "test",
+  "type": "data",
+  "q": "What is the phone number of Aisha Diallo?",
+  "evidence": [
+   {
+    "doc": "contacts",
+    "contains": [
+     "Aisha Diallo",
+     "2244"
+    ]
+   }
+  ],
+  "answer": "2244"
+ },
+ {
+  "split": "dev",
+  "type": "document",
+  "q": "When was Atlas version 7.2 released?",
+  "evidence": [
+   {
+    "doc": "Atlas Release Notes",
+    "contains": [
+     "4 March 2025"
+    ]
+   }
+  ],
+  "answer": "4 March 2025"
+ },
+ {
+  "split": "test",
+  "type": "table",
+  "q": "What is the minimum version of Firefox?",
+  "evidence": [
+   {
+    "doc": "Atlas Release Notes",
+    "contains": [
+     "Firefox",
+     "121"
+    ]
+   }
+  ],
+  "answer": "121"
+ },
+ {
+  "split": "test",
+  "type": "multi-hop",
+  "q": "Where is the company that supplies laser scanners based?",
+  "evidence": [
+   {
+    "doc": "annual_report_2024",
+    "contains": [
+     "Optivance, a company based in Graz"
+    ]
+   }
+  ],
+  "answer": "Graz"
+ },
+ {
+  "split": "dev",
+  "type": "multi-hop",
+  "q": "Who leads the team that Beatriz Nogueira did the inspection for?",
+  "evidence": [
+   {
+    "doc": "inspection_scan",
+    "contains": [
+     "on behalf of Team Heron"
+    ]
+   },
+   {
+    "doc": "Teams",
+    "contains": [
+     "Luca Ferri leads it"
+    ]
+   }
+  ],
+  "answer": "Luca Ferri"
+ },
+ {
+  "split": "test",
+  "type": "multi-hop",
+  "q": "In which country is the pilot customer of project Juniper located?",
+  "evidence": [
+   {
+    "doc": "juniper_status",
+    "contains": [
+     "Pilot customer: Brightmart"
+    ]
+   },
+   {
+    "doc": "Customers",
+    "contains": [
+     "grocery chain in Portugal"
+    ]
+   }
+  ],
+  "answer": "Portugal"
+ },
+ {
+  "split": "test",
+  "type": "multi-hop",
+  "q": "Who leads the team that retrained the detector after INC-4560?",
+  "evidence": [
+   {
+    "doc": "Incidents",
+    "contains": [
+     "Team Wren retrained"
+    ]
+   },
+   {
+    "doc": "Teams",
+    "contains": [
+     "Its lead is Daniel Osei"
+    ]
+   }
+  ],
+  "answer": "Daniel Osei"
+ },
+ {
+  "split": "dev",
+  "type": "conflict",
+  "q": "What is the rated payload of the HX-200?",
+  "evidence": [
+   {
+    "doc": "Products",
+    "contains": [
+     "1,200 kg"
+    ]
+   },
+   {
+    "doc": "hx200_datasheet_old",
+    "contains": [
+     "1,000 kg"
+    ]
+   }
+  ],
+  "answer": "kg",
+  "conflict": true
+ },
+ {
+  "split": "test",
+  "type": "conflict",
+  "q": "How long is hardware covered from delivery?",
+  "evidence": [
+   {
+    "doc": "Support",
+    "contains": [
+     "24 months from delivery"
+    ]
+   },
+   {
+    "doc": "hx200_datasheet_old",
+    "contains": [
+     "12 months from delivery"
+    ]
+   }
+  ],
+  "answer": "months",
+  "conflict": true
+ },
+ {
+  "split": "test",
+  "type": "conflict",
+  "q": "What is the top speed of the HX-200?",
+  "evidence": [
+   {
+    "doc": "Products",
+    "contains": [
+     "1.8 metres per second"
+    ]
+   },
+   {
+    "doc": "hx200_datasheet_old",
+    "contains": [
+     "1.5 metres per second"
+    ]
+   }
+  ],
+  "answer": "metres per second",
+  "conflict": true
+ },
+ {
+  "split": "dev",
+  "type": "unanswerable",
+  "q": "What does error E-512 mean?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "test",
+  "type": "unanswerable",
+  "q": "What caused INC-4999?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "test",
+  "type": "unanswerable",
+  "q": "What is the payload of the HX-900?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "unanswerable",
+  "q": "What was the 2022 revenue of heavy haulers?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "test",
+  "type": "unanswerable",
+  "q": "What was the 2024 revenue of drones?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "test",
+  "type": "unanswerable",
+  "q": "Who is the chief financial officer?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "unanswerable",
+  "q": "What is the salary of Hana Sato?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "test",
+  "type": "unanswerable",
+  "q": "When was Team Wren founded?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "test",
+  "type": "unanswerable",
+  "q": "How many robots are installed at Lisbon Airport?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "dev",
+  "type": "unanswerable",
+  "q": "What is the wifi password in Rotterdam?",
+  "evidence": [],
+  "answer": null
+ },
+ {
+  "split": "test",
+  "type": "unanswerable",
+  "q": "What colour is the HX-350?",
+  "evidence": [],
+  "answer": null
+ }
+]

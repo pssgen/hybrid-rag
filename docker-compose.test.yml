@@ -1,0 +1,11 @@
+# A throwaway database so tests never touch real documents.
+services:
+  neo4j-test:
+    image: neo4j:5.26-community
+    container_name: hybrid-rag-test
+    ports: ["127.0.0.1:17687:7687"]
+    environment:
+      NEO4J_AUTH: neo4j/hybridrag-test
+      NEO4J_server_memory_heap_max__size: 768M
+      NEO4J_server_memory_pagecache_size: 128M
+    tmpfs: [/data]

@@ -1,0 +1,76 @@
+# Architecture
+
+## What the audit of the first version found
+
+| Finding | Effect | Change |
+|---|---|---|
+| Files were read as plain text | Table columns lost, scans and Office files rejected | Typed blocks with page, section and position (`app/extraction`) |
+| Uploaded files were not stored | Nothing could be processed again | File bytes kept in Neo4j |
+| Chunks were the only record of a document | Changing the chunking meant starting over | Document model and chunks are separate; one index per chunking setup |
+| A citation passed if its quote existed and the topic was similar | "is led by" and "is not led by" both passed | Entailment model, number and unit checks, exact spans |
+| Refusal depended on one reranker score | Half of the unanswerable questions got an answer | Answerability model, identifier check, coverage, calibrated confidence |
+| The reranker alone decided the order | One misjudgement removed the right passage | Reranker blended with search rank |
+| Multi-hop relied on graph co-occurrence | The second passage ranked low | The inner question is answered first, then the outer one |
+| Ingestion ran inside the HTTP request | No progress, no recovery | Job queue in Neo4j with retries and restart recovery |
+| No record of how an answer came about | Failures could not be explained | Stored traces and the Retrieval Debugger |
+| Models used every CPU core | About three times slower on mixed-core laptops | Limited threads and length-sorted batches |
+
+## Modules
+
+```
+app/
+  extraction/     file -> ordered blocks (pdf, images + OCR, office, text, code)
+  chunking.py     blocks -> spans of the canonical text, 14 strategies
+  entities.py     names and codes
+  indexing.py     graph writes, one index per chunking setup, migration, deletion
+  jobs.py         queue, retries, recovery
+  query.py        follow-ups, decomposition, nested questions, expansion terms
+  retrieval.py    vector, BM25, literal and graph search, filters, fusion
+  reranking.py    cross-encoder, duplicates, diversity
+  tableqa.py      calculations on table cells
+  generation.py   answers: quoted, Ollama or Claude
+  verification.py claim checks, conflicts, evidence sufficiency
+  pipeline.py     the order of all of the above, confidence, provenance
+  evaluate.py     datasets, metrics, experiments, calibration
+  observability.py traces, logs, metrics
+  main.py         HTTP API
+static/           interface, plain JavaScript modules without a build step
+```
+
+## Graph schema
+
+```
+(Document)-[:HAS_FILE]->(File)
+(Document)-[:HAS_PAGE]->(Page)
+(Document)-[:HAS_SECTION]->(Section)-[:HAS_SUBSECTION]->(Section)
+(Document)-[:HAS_TABLE]->(Table)-[:ON_PAGE]->(Page)
+(Document)-[:HAS_IMAGE]->(Image)-[:ON_PAGE]->(Page)
+(Document)-[:HAS_CHUNK]->(Chunk)-[:CHILD_OF]->(Chunk)
+(Chunk)-[:IN_SECTION]->(Section)   (Chunk)-[:FROM_TABLE]->(Table)
+(Chunk)-[:MENTIONS]->(Entity)-[:RELATED {docs, weight}]-(Entity)
+(Document)-[:INDEXED_IN]->(Profile)
+(Question)-[:HAS_RUN]->(RetrievalRun)-[:RETRIEVED {rank, rerank}]->(Chunk)
+(RetrievalRun)-[:PRODUCED]->(Claim)-[:CITES {quote, doc_start, doc_end}]->(Chunk)
+(Dataset)-[:HAS_CASE]->(Case)      (Dataset)-[:HAS_RUN]->(EvalRun)
+(Job) (Trace) (Settings)
+```
+
+Two things from the original wish list were left out of the graph on purpose:
+
+- **Concept nodes.** Without a language model they would only repeat section titles. Sections and entities cover that.
+- **A Citation node.** A citation is exactly one link between a claim and a passage, so it is the `CITES` relationship.
+
+Each profile's chunks carry their own label, for example `Chunk_b48a7c9b7731`, with their own vector and full-text
+indexes. Comparing two strategies therefore never mixes their passages, and filters run inside the search.
+
+## How a question is answered
+
+1. Resolve follow-ups, split compound questions, find names and codes.
+2. Run each search method. Fuse the rankings and rerank them.
+3. If the question is nested ("the team that built X"), answer the inner part first and search again with that answer.
+4. Remove repeats, swap small passages for their parents, and fill the context up to a token limit.
+5. Check whether the evidence is sufficient. If not, search once more with expanded terms and keep that only if it helped.
+6. Calculate from table cells when the question clearly matches rows and columns. Otherwise quote, or ask an LLM.
+7. Check every claim: source, quote, numbers and units, entailment. Claims that fail are withheld.
+8. Look for other passages that contradict a verified claim, and show them.
+9. Estimate confidence and refuse below the minimum.

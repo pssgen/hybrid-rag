@@ -1,0 +1,3 @@
+{"event": "EV-901", "robot": "R-201", "type": "lidar blocked", "minutes_down": 6}
+{"event": "EV-902", "robot": "R-350", "type": "wheel slip", "minutes_down": 21}
+{"event": "EV-903", "robot": "R-202", "type": "low battery", "minutes_down": 44}
