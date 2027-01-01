@@ -125,7 +125,7 @@ STORY = {"dev": [("train", "trains", ["Comet", "Meridian", "Larkspur", "Bluebell
 SP = {  # statement as the first sentence with the name and as a later one; questions dev | held
  "length": dict(r=(20, 190), s=["is {v} metres long", "has a length of {v} metres"], dev=["How long is the {x}?", "What is the length of the {x}?"], held=["What length does the {x} have?", "How many metres long is the {x}?"], sup=(("longest", "shortest"), ("longer", "shorter")), unit="metres"),
  "height": dict(r=(10, 90), s=["is {v} metres high", "stands {v} metres tall"], dev=["How tall is the {x}?"], held=["How high is the {x}?", "What is the height of the {x}?"], sup=(("tallest", None), ("taller", None)), unit="metres"),
- "year": dict(r=(1880, 2022), s=["was built in {v}", "opened in {v}"], dev=["When was the {x} built?"], held=["In which year was the {x} built?"], sup=(("oldest", "newest"), ("older", "newer")), unit="years"),
+ "year": dict(r=(1880, 2022), s=["was built in {v}", "dates from {v}"], dev=["When was the {x} built?"], held=["In which year was the {x} built?"], sup=(("oldest", "newest"), ("older", "newer")), unit="years"),
  "price": dict(r=(12, 400), s=["costs {v} euros to rent", "costs {v} euros a day"], dev=["How much does the {x} cost?"], held=["What is the price of the {x}?"], sup=(("most expensive", "cheapest"), ("more expensive", "cheaper")), unit="euros")}
 TICKETS = {"dev": ["adult ticket", "child ticket", "group ticket"], "held": ["day pass", "season pass", "guided tour"]}
 
@@ -263,8 +263,11 @@ def main():
         cases = random.Random(3).sample(cases, o.limit)
     tally, t0 = {}, time.time()
     for c in cases:
-        a = pipeline.ask_all(c["q"], st.retrieval.model_copy(update={"filters": Filters(collection=col(c["doc"]))}), None if o.model else "extractive", save=False)["answer"]
-        v = judge(c, a)
+        try:
+            a = pipeline.ask_all(c["q"], st.retrieval.model_copy(update={"filters": Filters(collection=col(c["doc"]))}), None if o.model else "extractive", save=False)["answer"]
+            v = judge(c, a)
+        except Exception as e:  # a crash is never acceptable, so it counts as wrong
+            a, v = {"answer": f"CRASH {type(e).__name__}", "reason": ""}, "wrong"
         tally.setdefault(c["kind"], {"right": 0, "wrong": 0, "refused": 0})[v] += 1
         if o.show and v != "right":
             print(f"{v:8}{c['kind']:26}{c['q']}  want {c['want']}  got {a['answer'][:70]} | {a['reason'][:70]}", flush=True)
