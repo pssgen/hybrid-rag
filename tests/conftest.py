@@ -7,7 +7,27 @@ os.environ["NEO4J_PASSWORD"] = os.getenv("TEST_NEO4J_PASSWORD", "hybridrag-test"
 os.environ["WARM_UP"] = "0"
 os.environ["RAG_KEYSTORE"] = "memory"  # tests never touch the real credential store
 
+import contextlib  # noqa: E402
+import json as js  # noqa: E402
+
+import httpx  # noqa: E402
 import pytest  # noqa: E402
+
+
+def fake_model(monkeypatch, reply, status=200):
+    """Replaces every OpenAI-compatible endpoint. reply(system, messages) -> text, sent in small pieces. Returns the recorded calls."""
+    from app import providers
+    calls = []
+
+    @contextlib.contextmanager
+    def stream(method, url, headers=None, json=None, **_):
+        system, *messages = json["messages"]
+        calls.append((system["content"], messages, {"url": url, "headers": headers, "body": json}))
+        text = reply(system["content"], messages) if status == 200 else ""
+        parts = [{"choices": [{"delta": {"content": text[i:i + 7]}}]} for i in range(0, len(text), 7)] + [{"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 7}}]
+        yield httpx.Response(status, request=httpx.Request(method, url), text="".join(f"data: {js.dumps(p)}\n\n" for p in parts) + "data: [DONE]\n\n")
+    monkeypatch.setattr(providers.httpx, "stream", stream)
+    return calls
 
 
 @pytest.fixture(scope="session")

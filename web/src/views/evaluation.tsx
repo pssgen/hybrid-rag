@@ -15,8 +15,9 @@ import { Textarea } from "@/components/ui/textarea"
 import { api, collectionName, follow, ms, pct, plural, useLoad, when, type Any } from "@/lib/api"
 
 type Row = [string, string, ((x: Any) => string)?, number?]
-const METRICS: Row[] = [["correct", "Correct answers"], ["answer_precision", "Right when it answers"], ["abstention_accuracy", "Right to answer or refuse"], ["refused_unanswerable", "Unanswerable refused"], ["wrongly_refused", "Wrongly refused", undefined, -1], ["faithfulness", "Faithfulness"], ["citation_accuracy", "Citation accuracy"], ["relevancy", "Answer relevancy"], ["conflicts_found", "Conflicts found"],
-  ["recall", "Recall@5"], ["precision", "Precision@5"], ["mrr", "MRR"], ["ndcg", "NDCG@5"], ["map", "MAP"], ["multi_hop_coverage", "Multi-hop coverage"], ["context_precision", "Context precision"], ["context_recall", "Context recall"], ["context_tokens", "Context tokens", (x) => String(Math.round(x)), -1], ["searches_per_question", "Searches per question", (x) => x.toFixed(2), -1], ["retrieval_ms", "Search time", ms, -1], ["answer_ms", "Answer time", ms, -1]]
+const whole = (x: Any) => String(Math.round(x))
+const METRICS: Row[] = [["right", "Right", whole], ["refused", "Refused, though the answer is there", whole, -1], ["wrong", "Wrong", whole, -1], ["wrong_marked", "Wrong, but marked as not confirmed", whole], ["right_marked", "Right, but marked as not confirmed", whole, -1],
+  ["recall", "Recall@5"], ["precision", "Precision@5"], ["mrr", "MRR"], ["ndcg", "NDCG@5"], ["map", "MAP"], ["multi_hop_coverage", "Multi-hop coverage"], ["context_precision", "Context precision"], ["context_recall", "Context recall"], ["context_tokens", "Context tokens", whole, -1], ["retrieval_ms", "Search time", ms, -1], ["answer_ms", "Answer time", ms, -1]]
 const SPLIT: [string, string][] = [["", "All questions"], ["test", "Test questions"], ["dev", "Development questions"], ["phase1", "First version's questions"]]
 const num = "text-right tabular-nums"
 
@@ -60,7 +61,7 @@ function Compare({ ds, start }: { ds: string; start: () => void }) {
 
 function NewRun({ ds, done }: { ds: string; done: () => void }) {
   const opt = useLoad("/options")
-  const [on, setOn] = useState<string[]>(["preset:Orchestrator", "preset:Fixed default"]), [split, setSplit] = useState(""), [mode, setMode] = useState("extractive"), [stage, setStage] = useState("")
+  const [on, setOn] = useState<string[]>(["preset:Default", "preset:Hybrid"]), [split, setSplit] = useState(""), [mode, setMode] = useState(""), [stage, setStage] = useState("")
   if (opt.error) return <Problem text={opt.error} retry={opt.reload} />
   if (!opt.data) return <Loading />
   const o = opt.data, short = (m: string) => m.split("/").at(-1)!
@@ -69,11 +70,10 @@ function NewRun({ ds, done }: { ds: string; done: () => void }) {
   return (
     <div className="space-y-6 text-sm">
       <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-5">{groups.map(([k, t, items, f]) => <fieldset key={k} className="space-y-2"><legend className="mb-2 font-medium">{t}</legend>{items.map((x) => <Label key={x} className="font-normal"><Checkbox checked={on.includes(`${k}:${x}`)} onCheckedChange={(c) => setOn(c ? [...on, `${k}:${x}`] : on.filter((y) => y !== `${k}:${x}`))} />{f(x)}</Label>)}</fieldset>)}</div>
-      <p className="max-w-prose text-muted-foreground">Every choice outside the first column changes one thing in the fixed default. A model used for the first time is downloaded.</p>
-      <div className="flex flex-wrap items-center gap-2"><Pick label="Questions" value={split} onChange={setSplit} items={SPLIT} /><Pick label="Answers" value={mode} onChange={setMode} items={[["extractive", "Answer with quotes"], ["model", "Answer with the connected model"], ["", "Search only"]]} />
+      <p className="max-w-prose text-muted-foreground">Every choice outside the first column changes one thing in the default. A model used for the first time is downloaded.</p>
+      <div className="flex flex-wrap items-center gap-2"><Pick label="Questions" value={split} onChange={setSplit} items={SPLIT} /><Pick label="Answers" value={mode} onChange={setMode} items={[["", "Search only"], ["model", "Answer with the connected model"]]} />
         <Act disabled={!variants.length || variants.length > 20} run={async () => { const r = await api("/evaluate", { json: { dataset: ds, variants, provider: mode || null, split: split ? [split] : null } }); await follow(r.job, (j) => setStage(j.stage)); setStage(""); done() }}>Run {plural(variants.length, "setup")}</Act></div>
       {stage && <p role="status" className="text-muted-foreground">{stage}</p>}
-      <div className="border-t pt-5"><h2 className="font-semibold">Confidence</h2><p className="mb-3 max-w-prose text-muted-foreground">Fits the confidence score to how often answers turn out right. It is kept only if it also improves the test questions.</p><Act variant="outline" run={async () => { const r = await api(`/calibrate/${ds}`, { json: {} }); const j = (await follow(r.job, (x) => setStage(x.stage)))!.result; setStage(`${j.kept ? "Kept" : "Not kept"}: error on ${j.tested_on} test answers was ${j.brier_before}, now ${j.brier_after} (Brier score, lower is better).`) }}>Calibrate</Act></div>
     </div>
   )
 }
@@ -109,14 +109,14 @@ function Run({ id }: { id: string }) {
   const [only, setOnly] = useState("all")
   if (error) return <Problem text={error} retry={reload} />
   if (!r) return <Loading rows={5} />
-  const bad = (x: Any) => (x.recall != null && x.complete < 1) || x.correct === false || x.abstained_right === false
+  const bad = (x: Any) => (x.recall != null && x.complete < 1) || x.outcome === "wrong" || x.outcome === "refused"
   const rows = r.rows.filter((x: Any) => only === "all" || bad(x))
   return (
     <div className="space-y-4 text-sm">
       <div className="flex flex-wrap items-center gap-3"><Button variant="ghost" size="sm" nativeButton={false} render={<a href="#advanced/evaluation" />}>All runs</Button><h1 className="text-lg font-semibold">{r.name}</h1><Pick label="Show" value={only} onChange={setOnly} items={[["all", "All questions"], ["bad", "Problems only"]]} /></div>
       <p className="text-muted-foreground">{r.dataset_name}, {plural(r.questions, "question")} ({r.split.join(", ")}), {r.chunks} passages, {when(r.at)}</p>
-      <Table><TableHeader><TableRow><TableHead>Question</TableHead><TableHead>Evidence found</TableHead><TableHead>Answer</TableHead><TableHead>Expected</TableHead><TableHead className={num}>Confidence</TableHead><TableHead /></TableRow></TableHeader>
-        <TableBody>{rows.map((x: Any) => { const ok = x.recall == null ? !x.answered : x.correct; return <TableRow key={x.id}><TableCell className="min-w-64 whitespace-normal">{x.q}</TableCell><TableCell className={x.recall != null && !x.complete ? "text-destructive" : "text-muted-foreground"}>{x.recall == null ? "none exists" : pct(x.recall)}</TableCell><TableCell className={`max-w-64 whitespace-normal ${x.answered == null ? "" : ok ? "text-emerald-700 dark:text-emerald-400" : "text-destructive"}`}>{x.answered == null ? "–" : x.answered ? x.answer : "Refused"}</TableCell><TableCell className="whitespace-normal">{x.recall == null ? "Refusal" : x.expected || "–"}</TableCell><TableCell className={num}>{pct(x.confidence)}</TableCell><TableCell><a className="underline underline-offset-2" href={`#advanced/debugger/${x.trace_id}`}>Inspect</a></TableCell></TableRow> })}</TableBody></Table>
+      <Table><TableHeader><TableRow><TableHead>Question</TableHead><TableHead>Evidence found</TableHead><TableHead>Answer</TableHead><TableHead>Expected</TableHead><TableHead>Not confirmed</TableHead><TableHead /></TableRow></TableHeader>
+        <TableBody>{rows.map((x: Any) => { const ok = x.outcome === "right"; return <TableRow key={x.id}><TableCell className="min-w-64 whitespace-normal">{x.q}</TableCell><TableCell className={x.recall != null && !x.complete ? "text-destructive" : "text-muted-foreground"}>{x.recall == null ? "none exists" : pct(x.recall)}</TableCell><TableCell className={`max-w-64 whitespace-normal ${x.answered == null ? "" : ok ? "text-emerald-700 dark:text-emerald-400" : "text-destructive"}`}>{x.answered == null ? "–" : x.answered ? x.answer : "Refused"}</TableCell><TableCell className="whitespace-normal">{x.recall == null ? "Refusal" : x.expected || "–"}</TableCell><TableCell className="max-w-64 whitespace-normal text-muted-foreground">{x.doubts?.join(" ") || "–"}</TableCell><TableCell><a className="underline underline-offset-2" href={`#advanced/debugger/${x.trace_id}`}>Inspect</a></TableCell></TableRow> })}</TableBody></Table>
     </div>
   )
 }

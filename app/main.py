@@ -35,6 +35,7 @@ async def lifespan(_):
     missing = ix.missing_documents(ix.ensure_profile(get_settings().chunking))
     if (moved or missing) and not run("MATCH (j:Job {kind:'reindex'}) WHERE j.status IN ['queued','running'] RETURN 1 AS x LIMIT 1"):
         jobs.enqueue("reindex", "Updating the search index")
+    jobs.after_reading = assistant.prepare
     jobs.start()
     threading.Thread(target=models.warm_up, daemon=True).start()
     obs.log("started")
@@ -289,6 +290,13 @@ def ask(a: Ask):
         while (item := q.get()) is not None:
             yield json.dumps({"event": item[0], "data": item[1]}, default=str) + "\n"
     return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+@app.post("/api/prepare", status_code=202)
+def prepare(agent: str | None = None):
+    """Called when someone starts typing. Returns at once."""
+    threading.Thread(target=assistant.prepare, args=(agent,), daemon=True).start()
+    return {"ok": True}
 
 
 # --- agents and chats -------------------------------------------------------------------------------------------

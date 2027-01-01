@@ -1,5 +1,5 @@
-import { ArrowUpIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, MinusIcon, PaperclipIcon, RotateCcwIcon, TriangleAlertIcon, XIcon } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { ArrowUpIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, MinusIcon, PaperclipIcon, RotateCcwIcon, XIcon } from "lucide-react"
+import { Fragment, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import type { Chat } from "@/App"
 import { Loading, Pick, Problem } from "@/components/common"
@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import { Spinner } from "@/components/ui/spinner"
-import { plural, problem, useLoad, type Any } from "@/lib/api"
+import { api, plural, problem, useLoad, type Any } from "@/lib/api"
 import { JobList, UploadArea, useJobs, useUpload } from "@/views/documents"
 
 export function Ask({ chat, model }: { chat: Chat; model: Any }) {
@@ -47,7 +47,7 @@ export function Ask({ chat, model }: { chat: Chat; model: Any }) {
           if (event === "error") throw new Error(data.detail)
           if (event === "progress") patch({ stage: data })
           if (event === "sources") patch({ sources: data })
-          if (event === "draft") patch({ draft: data })
+          if (event === "partial") patch({ partial: data })
           if (event === "answer") { patch({ a: data }); done = true }
         }
       }
@@ -81,7 +81,7 @@ export function Ask({ chat, model }: { chat: Chat; model: Any }) {
           <div className={`sticky bottom-0 bg-background pt-2 pb-4 `}>
             <JobList {...jobs} compact />
             <InputGroup className="rounded-xl">
-              <InputGroupTextarea ref={box} value={text} rows={1} maxLength={2000} autoFocus aria-label="Question" placeholder="Ask a question" className="max-h-48 min-h-11 text-base sm:text-sm" onChange={(e) => setText(e.target.value)}
+              <InputGroupTextarea ref={box} value={text} rows={1} maxLength={2000} autoFocus aria-label="Question" placeholder="Ask a question" className="max-h-48 min-h-11 text-base sm:text-sm" onChange={(e) => { if (!text && !busy) void api(`/prepare?agent=${agent?.id ?? ""}`, { method: "POST" }).catch(() => {}); setText(e.target.value) }}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(text) } }} />
               <InputGroupAddon align="block-end">
                 <InputGroupButton size="icon-sm" aria-label="Add documents" title="Add documents" onClick={pick}><PaperclipIcon /></InputGroupButton>
@@ -90,7 +90,7 @@ export function Ask({ chat, model }: { chat: Chat; model: Any }) {
                 <InputGroupButton variant="default" size="icon-sm" className="ml-auto rounded-full aria-disabled:opacity-50" aria-label="Ask" aria-disabled={busy || text.trim().length < 2} onClick={() => void send(text)}>{busy ? <Spinner /> : <ArrowUpIcon />}</InputGroupButton>
               </InputGroupAddon>
             </InputGroup>
-            {model && !model.provider && <p className="mt-2 text-xs text-muted-foreground">Answers are quotes from your documents. <a href="#model" className="underline underline-offset-2">Connect a model</a> to get written answers.</p>}
+            {model && !model.provider && <p className="mt-2 text-xs text-muted-foreground">You will see the passages that fit best. <a href="#model" className="underline underline-offset-2">Connect a model</a> to get written answers.</p>}
           </div>
         </>
       )}
@@ -98,26 +98,34 @@ export function Ask({ chat, model }: { chat: Chat; model: Any }) {
   )
 }
 
+/** Answers from before the last big change kept their quotes under another name. */
+const quotesOf = (a: Any): Any[] => a.quotes ?? (a.claims ?? []).map((c: Any) => ({ ...c, found: c.quote_start != null, start: c.quote_start, end: c.quote_end }))
+
 function Turn({ t, retry }: { t: Any; retry: () => void }) {
   const [open, setOpen] = useState<number | null>(null)
   const list = useRef<HTMLDivElement>(null)
   const a = t.a
   const show = (n: number) => { setOpen(n); requestAnimationFrame(() => list.current?.querySelector(`[data-n="${n}"]`)?.scrollIntoView({ block: "nearest" })) }
-  const cited = a ? [...new Set<number>(a.claims.map((c: Any) => c.source))].sort((x, y) => x - y) : []
-  const single = a?.claims.length === 1 && a.claims[0].text === a.answer
+  const quotes = a ? quotesOf(a).filter((q) => q.found && a.hits[q.source - 1]) : []
+  const cited = [...new Set<number>(quotes.map((q) => q.source))].sort((x, y) => x - y)
+  const passages: Any[] = a?.passages ?? [], unsure: string[] = a?.account?.unconfirmed ?? []
   return (
     <article className="space-y-4 py-7">
       <h2 className="font-medium text-muted-foreground">{t.q}</h2>
-      {t.error ? <Problem text={t.error} retry={retry} /> : !a ? <Waiting t={t} /> : (
+      {t.error ? <Problem text={t.error} retry={retry} /> : !a ? <Waiting t={t} /> : a.method === "passages" ? (
         <>
-          {a.answerable ? <p className="text-lg leading-relaxed text-pretty whitespace-pre-line break-words">{a.answer}{single && cited.map((n) => <Cite key={n} n={n} onClick={() => show(n)} />)}</p>
-            : <div><p className="text-lg text-pretty">{a.answer}</p>{a.reason && <p className="mt-1 text-sm text-muted-foreground">{a.reason}</p>}</div>}
-          {!single && a.claims.length > 0 && <ul className="space-y-1.5 text-sm">{a.claims.map((c: Any, i: number) => <li key={i} className="text-pretty break-words">{c.text}<Cite n={c.source} onClick={() => show(c.source)} /></li>)}</ul>}
+          {a.error ? <Problem text={`${a.error} No answer was written.`} retry={retry} /> : <p className="text-pretty">{passages.length ? "These passages fit your question best." : "No passage fits this question."} A model is needed for written answers. <a href="#model" className="underline underline-offset-2">Connect a model</a></p>}
+          {passages.length > 0 && <div className="divide-y rounded-lg border">{passages.map((s) => <Source key={s.n} s={s} quotes={[]} open={open === s.n || (open === null && s.n === 1)} toggle={() => setOpen(open === s.n || (open === null && s.n === 1) ? 0 : s.n)} />)}</div>}
+          <Account a={a} />
+        </>
+      ) : (
+        <>
+          <div><p className="text-lg leading-relaxed text-pretty whitespace-pre-line break-words">{a.kind === "chat" && !cited.length ? a.answer : <Cited text={a.answer} known={cited} show={show} />}</p>{!a.answerable && a.reason && <p className="mt-1 text-sm text-muted-foreground">{a.reason}</p>}</div>
+          {unsure.length > 0 && <Alert><CircleAlertIcon className="text-amber-700 dark:text-amber-400" /><AlertTitle>{a.doubts?.length || !a.quotes ? "Could not confirm" : "Please note"}</AlertTitle><AlertDescription><ul className="space-y-1">{unsure.slice(0, 5).map((x, i) => <li key={i} className="break-words">{x}</li>)}</ul></AlertDescription></Alert>}
           {a.limited && <p className="text-sm"><a href="#model" className="underline underline-offset-2">Connect a model</a> for free conversation and for changing an answer.</p>}
-          {a.conflicts.map((c: Any, i: number) => <Alert key={i}><TriangleAlertIcon /><AlertTitle>The sources disagree</AlertTitle><AlertDescription>{[c.title, c.heading].filter(Boolean).join(", ")}: “{c.other}”</AlertDescription></Alert>)}
           {cited.length > 0 && (
             <div ref={list} className="divide-y rounded-lg border">
-              {cited.map((n) => <Source key={n} s={a.hits[n - 1]} claims={a.claims.filter((c: Any) => c.source === n)} open={open === n} toggle={() => setOpen(open === n ? null : n)} />)}
+              {cited.map((n) => <Source key={n} s={{ ...a.hits[n - 1], n }} quotes={quotes.filter((q) => q.source === n)} open={open === n} toggle={() => setOpen(open === n ? null : n)} />)}
             </div>
           )}
           <Account a={a} />
@@ -127,10 +135,15 @@ function Turn({ t, retry }: { t: Any; retry: () => void }) {
   )
 }
 
-/** What is known so far: where the answer probably is, then a first reading of it, until the checks are done. */
+/** The answer with its [1] marks as buttons that open the source. */
+const Cited = ({ text, known, show }: { text: string; known: number[]; show: (n: number) => void }) => (
+  <>{text.split(/(\s*\[\d+\])/).map((part, i) => { const n = Number(/^\s*\[(\d+)\]$/.exec(part)?.[1]); return !n ? part : known.includes(n) ? <Cite key={i} n={n} onClick={() => show(n)} /> : null })}</>
+)
+
+/** Where the answer probably is, then the answer while it is being written. */
 const Waiting = ({ t }: { t: Any }) => (
   <div className="space-y-3">
-    {t.draft && (t.draft.quote ? <blockquote className="border-l-2 pl-3 break-words"><p className="text-lg leading-relaxed">{t.draft.text}</p><footer className="text-sm text-muted-foreground">{t.draft.title}</footer></blockquote> : <p className="text-lg leading-relaxed text-muted-foreground break-words">{t.draft.text}</p>)}
+    {t.partial && <p className="text-lg leading-relaxed whitespace-pre-line break-words">{t.partial.replace(/\s*\[\d*\]?/g, "")}</p>}
     <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Spinner />{t.stage}</p>
     {t.sources?.length > 0 && <ul className="divide-y rounded-lg border text-sm">{t.sources.map((s: Any, i: number) => <li key={i} className="truncate px-3 py-2.5 text-muted-foreground">{[s.title, (s.heading || "").split(" > ").at(-1), s.page ? `page ${s.page}` : ""].filter((x, j, a) => x && a.indexOf(x) === j).join(", ")}</li>)}</ul>}
   </div>
@@ -138,21 +151,22 @@ const Waiting = ({ t }: { t: Any }) => (
 
 const Cite = ({ n, onClick }: { n: number; onClick: () => void }) => <button onClick={onClick} aria-label={`Show source ${n}`} className="ml-1 inline-flex h-5 min-w-5 items-center justify-center rounded bg-secondary px-1 align-middle text-xs font-medium text-secondary-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">{n}</button>
 
-function Source({ s, claims, open, toggle }: { s: Any; claims: Any[]; open: boolean; toggle: () => void }) {
-  const section = (s.heading || "").split(" > ").at(-1)
-  const c = claims.find((x) => x.quote_start != null)
-  const cells = claims.flatMap((x) => x.cells ?? [])
+function Source({ s, quotes, open, toggle }: { s: Any; quotes: Any[]; open: boolean; toggle: () => void }) {
+  const at = quotes[0] ?? s, section = (at.heading || "").split(" > ").at(-1)
+  // overlapping quotes are marked once
+  const marks = [...quotes].sort((x, y) => x.start - y.start).reduce<[number, number][]>((m, q) => { const l = m.at(-1); if (l && q.start <= l[1]) l[1] = Math.max(l[1], q.end); else m.push([q.start, q.end]); return m }, [])
   return (
     <Collapsible open={open} onOpenChange={toggle} data-n={s.n}>
       <CollapsibleTrigger className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring">
         <Badge variant="secondary">{s.n}</Badge>
-        <span className="min-w-0 flex-1 truncate">{s.title}<span className="text-muted-foreground">{[section && section !== s.title ? section : "", s.page ? `page ${s.page}` : ""].filter(Boolean).map((x) => ", " + x).join("")}</span></span>
+        <span className="min-w-0 flex-1 truncate">{s.title}<span className="text-muted-foreground">{[section && section !== s.title ? section : "", at.page ? `page ${at.page}` : ""].filter(Boolean).map((x) => ", " + x).join("")}</span></span>
         <ChevronRightIcon className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`} />
       </CollapsibleTrigger>
       <CollapsibleContent>
         <div className="space-y-3 px-3 pb-3 text-sm">
-          {cells.length > 0 && <p>Values used: {cells.slice(0, 10).map((x: Any) => `${x.label}, ${x.header}: ${x.value}`).join("; ")}{cells.length > 10 && ` and ${cells.length - 10} more`}.</p>}
-          <div className="max-h-72 overflow-auto whitespace-pre-wrap text-muted-foreground break-words">{c ? <>{s.text.slice(0, c.quote_start)}<mark className="rounded-sm bg-yellow-200 text-black dark:bg-yellow-300">{s.text.slice(c.quote_start, c.quote_end)}</mark>{s.text.slice(c.quote_end)}</> : s.text}</div>
+          <div className="max-h-72 overflow-auto whitespace-pre-wrap text-muted-foreground break-words">
+            {marks.map(([x, y], i) => <Fragment key={i}>{s.text.slice(i ? marks[i - 1][1] : 0, x)}<mark ref={i ? undefined : toMark} className="rounded-sm bg-yellow-200 text-black dark:bg-yellow-300">{s.text.slice(x, y)}</mark></Fragment>)}{s.text.slice(marks.at(-1)?.[1] ?? 0)}
+          </div>
           <a href={`#documents/${s.doc}`} className="inline-block underline underline-offset-2">Open document</a>
         </div>
       </CollapsibleContent>
@@ -160,26 +174,25 @@ function Source({ s, claims, open, toggle }: { s: Any; claims: Any[]; open: bool
   )
 }
 
+/** Scrolls the passage, not the page, to its first mark. */
+const toMark = (m: HTMLElement | null) => { const box = m?.parentElement; if (m && box) box.scrollTop = m.offsetTop - box.offsetTop - 48 }
+
 const MARK = { done: [CheckIcon, "text-emerald-700 dark:text-emerald-400", "Done"], retry: [RotateCcwIcon, "text-amber-700 dark:text-amber-400", "Tried again"], skipped: [MinusIcon, "text-muted-foreground", "Skipped"], failed: [XIcon, "text-destructive", "Did not work"] } as const
 
 function Account({ a }: { a: Any }) {
   const acc = a.account
   if (!acc) return null
   return (
-    <div className="space-y-3 text-sm">
-      {acc.unconfirmed.length > 0 && (
-        <div className="flex gap-2"><CircleAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400" />
-          <div><p className="font-medium">Not confirmed</p><ul className="mt-1 space-y-1 text-muted-foreground">{acc.unconfirmed.slice(0, 5).map((x: string, i: number) => <li key={i} className="break-words">{x}</li>)}</ul></div></div>
-      )}
+    <div className="text-sm">
       <Collapsible>
         <CollapsibleTrigger className="group flex items-center gap-1.5 rounded text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-          <ChevronRightIcon className="size-4 shrink-0 transition-transform group-data-panel-open:rotate-90" />{acc.summary}{a.answerable && a.confidence != null && ` ${a.confidence >= 0.75 ? "High" : a.confidence >= 0.5 ? "Medium" : "Low"} confidence.`}
+          <ChevronRightIcon className="size-4 shrink-0 transition-transform group-data-panel-open:rotate-90" />{acc.summary}
         </CollapsibleTrigger>
         <CollapsibleContent>
           <ol className="mt-3 space-y-2 pl-1">
             {acc.steps.map((s: Any, i: number) => { const [Icon, color, label] = MARK[s.state as keyof typeof MARK]; return <li key={i} className="flex gap-2"><Icon className={`mt-0.5 size-4 shrink-0 ${color}`} aria-label={label} /><span className="text-pretty break-words">{s.text}</span></li> })}
           </ol>
-          <Button variant="link" size="sm" className="mt-2 px-1" nativeButton={false} render={<a href={`#advanced/debugger/${a.trace_id}`} />}>Every detail of this search</Button>
+          {a.trace_id && <Button variant="link" size="sm" className="mt-2 px-1" nativeButton={false} render={<a href={`#advanced/debugger/${a.trace_id}`} />}>Every detail of this search</Button>}
         </CollapsibleContent>
       </Collapsible>
     </div>

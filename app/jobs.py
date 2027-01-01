@@ -63,7 +63,11 @@ def work(job):
             update(jid, status="failed", stage="Failed", error=f"{type(e).__name__}: {e}"[:500])
 
 
+after_reading = None  # called once new documents are in and nothing else is waiting
+
+
 def _loop():
+    fresh = False
     while not _stop.is_set():
         try:
             job = claim()
@@ -73,6 +77,10 @@ def _loop():
             continue
         if job:
             work(job)
+            fresh = fresh or job["kind"] == "ingest"
+        elif fresh and after_reading and not run("MATCH (j:Job {status:'running'}) RETURN 1 AS x LIMIT 1"):
+            fresh = False
+            threading.Thread(target=after_reading, daemon=True).start()
         else:
             _wake.wait(1.5)
             _wake.clear()

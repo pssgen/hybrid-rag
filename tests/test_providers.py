@@ -1,43 +1,45 @@
-import json
-
 import httpx
 import pytest
 
 from app import providers as p
+from app.settings import AppSettings
+from tests.conftest import fake_model
 
-SCHEMA = {"type": "object"}
-
-
-def reply(monkeypatch, *responses):
-    seen, queue = [], list(responses)
-
-    def post(url, headers=None, json=None, **_):
-        seen.append({"url": url, "headers": headers, "body": json})
-        status, content = queue.pop(0)
-        return httpx.Response(status, request=httpx.Request("POST", url), json={"choices": [{"message": {"content": content}}], "usage": {}})
-    monkeypatch.setattr(p.httpx, "post", post)
-    return seen
+def st(provider="ollama", **k):
+    return AppSettings(provider=provider, model="m", **k)
 
 
-def test_falls_back_when_an_endpoint_does_not_know_json_schema(monkeypatch):
-    seen = reply(monkeypatch, (400, ""), (400, ""), (200, 'Sure!\n```json\n{"a": 1}\n```'))
-    assert json.loads(p.complete_json("ollama", "m", "s", "u", SCHEMA)) == {"a": 1}
-    assert [x["body"].get("response_format", {}).get("type") for x in seen] == ["json_schema", "json_object", None]
-    assert seen[0]["url"].endswith(":11434/v1/chat/completions") and seen[0]["headers"] == {}
+def ask(s, **k):
+    return p.complete(s, "sys", [{"role": "user", "content": "u"}], **k)
+
+
+def test_replies_are_streamed(monkeypatch):
+    calls, seen = fake_model(monkeypatch, lambda s, m: "One two three four"), []
+    assert ask(st(), on_text=seen.append) == "One two three four"
+    assert len(seen) == 3 and seen[-1] == "One two three four" and seen[1].startswith(seen[0])
+    body = calls[0][2]["body"]
+    assert calls[0][2]["url"].endswith(":11434/v1/chat/completions") and calls[0][2]["headers"] == {} and body["temperature"] == 0 and body["max_tokens"]
+
+
+def test_simpler_request_when_an_endpoint_refuses_a_setting(monkeypatch):
+    calls = fake_model(monkeypatch, lambda s, m: "", 400)
+    with pytest.raises(p.LLMError, match="error 400"):
+        ask(st())
+    assert len(calls) == 2 and "temperature" not in calls[1][2]["body"]
 
 
 def test_missing_key_is_explained_before_any_request(monkeypatch):
-    seen = reply(monkeypatch)
+    calls = fake_model(monkeypatch, lambda s, m: "x")
     monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
     with pytest.raises(p.LLMError, match="Mistral"):
-        p.complete_json("mistral", "m", "s", "u", SCHEMA)
-    assert not seen
+        ask(st("mistral"))
+    assert not calls
 
 
-def test_no_json_is_an_error(monkeypatch):
-    reply(monkeypatch, (200, "I cannot do that."))
-    with pytest.raises(p.LLMError, match="usable"):
-        p.complete_json("ollama", "m", "s", "u", SCHEMA)
+def test_an_empty_reply_is_an_error(monkeypatch):
+    fake_model(monkeypatch, lambda s, m: " ")
+    with pytest.raises(p.LLMError, match="empty"):
+        ask(st())
 
 
 def test_environment_key_is_used_and_saved_key_wins(monkeypatch):
@@ -57,12 +59,28 @@ def test_anthropic_goes_through_its_own_sdk(monkeypatch):
     import anthropic
     seen = {}
 
-    class Messages:
-        def create(self, **k):
-            seen.update(k)
-            return type("R", (), {"stop_reason": "end_turn", "content": [type("B", (), {"type": "text", "text": '{"ok": true}'})], "usage": type("U", (), {"input_tokens": 3, "output_tokens": 2})})
-    monkeypatch.setattr(anthropic, "Anthropic", lambda **k: seen.update(key=k["api_key"]) or type("C", (), {"messages": Messages()}))
+    class Stream:
+        text_stream = ["Hel", "lo"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def get_final_message(self):
+            return type("R", (), {"stop_reason": "end_turn", "usage": type("U", (), {"input_tokens": 3, "output_tokens": 2})})
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **k: seen.update(key=k["api_key"]) or type("C", (), {"messages": type("M", (), {"stream": lambda self, **k: seen.update(k) or Stream()})()}))
     p.set_key("anthropic", "k1")
-    assert p.complete_json("anthropic", "some-model", "s", "u", SCHEMA) == '{"ok": true}'
+    parts = []
+    assert ask(st("anthropic"), on_text=parts.append) == "Hello" and parts == ["Hel", "Hello"]
     p.set_key("anthropic", "")
-    assert seen["key"] == "k1" and seen["model"] == "some-model" and seen["output_config"]["format"]["type"] == "json_schema"
+    assert seen["key"] == "k1" and seen["model"] == "m" and seen["system"] == "sys"
+
+
+def test_settings_of_an_older_version_keep_what_still_exists():
+    from app.settings import _known
+    old = {**AppSettings(provider="ollama", model="m").model_dump(), "orchestrate": True, "min_confidence": 0.4}
+    old["retrieval"] |= {"adaptive": True, "context_tokens": 1100, "top_k": 9}
+    new = AppSettings(**_known(AppSettings, old))
+    assert new.model == "m" and new.retrieval.top_k == 9

@@ -33,15 +33,15 @@ export function Model({ onSaved }: { onSaved: () => void }) {
   const save = async () => {
     await api("/model", { method: "PUT", json: { ...f, key: f.key || null } })
     await cur.reload(); onSaved()
-    if (!f.provider) return void toast.success("Saved. Answers quote your documents.")
+    if (!f.provider) return void toast.success("Saved. Questions now show the passages that fit best.")
     try { await api("/model/test", { json: {} }); setState({ ok: `${f.model} answered. It is now used for your questions.` }) }
     catch (e) { setState({ bad: `Saved, but the test failed. ${(e as Error).message}` }) }
   }
   return (
-    <Page title="Model" text="A language model writes the answers. Without one, answers are exact quotes from your documents.">
+    <Page title="Model" text="A language model reads the best passages and writes the answer. Without one, you see the passages themselves.">
       <FieldGroup>
         <Field><FieldLabel htmlFor="provider">Provider</FieldLabel>
-          <Pick id="provider" value={f.provider} onChange={(v) => setF({ provider: v, model: "", base_url: "", key: "" })} items={[["", "No model, only quotes"], ...cur.data.providers.map((x: Any): [string, string] => [x.id, x.name + (x.local ? " (on this computer)" : "")])]} />
+          <Pick id="provider" value={f.provider} onChange={(v) => setF({ provider: v, model: "", base_url: "", key: "" })} items={[["", "No model, only passages"], ...cur.data.providers.map((x: Any): [string, string] => [x.id, x.name + (x.local ? " (on this computer)" : "")])]} />
           {p && !p.local && <FieldDescription>Your question and the passages found are sent to {p.custom ? "this endpoint" : p.name}. Nothing else leaves this computer.</FieldDescription>}</Field>
         {p?.custom && <Field><FieldLabel htmlFor="url">Address</FieldLabel><Input id="url" type="url" placeholder="https://example.com/v1" value={f.base_url} onChange={(e) => setF({ ...f, base_url: e.target.value.trim() })} /></Field>}
         {p && !p.local && <Field><FieldLabel htmlFor="key">API key</FieldLabel><Input id="key" type="password" autoComplete="off" placeholder={p.has_key ? "A key is saved. Type to replace it." : p.custom ? "Leave empty if none is needed" : "Paste your key"} value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} />
@@ -54,7 +54,7 @@ export function Model({ onSaved }: { onSaved: () => void }) {
         {state.ok && <Alert><CheckCircle2Icon /><AlertTitle>Connected</AlertTitle><AlertDescription>{state.ok}</AlertDescription></Alert>}
         <div className="flex flex-wrap gap-2">
           <Act run={save} disabled={Boolean(f.provider) && !f.model.trim()}>{f.provider ? "Save and test" : "Save"}</Act>
-          {p?.has_key && !p.local && <Act variant="ghost" run={async () => { await api("/model", { method: "PUT", json: { provider: f.provider, model: f.model || cur.data.model || "-", base_url: f.base_url, key: "" } }); await api("/model", { method: "PUT", json: { provider: "" } }); await cur.reload(); onSaved(); toast.success("Key removed. Answers quote your documents again.") }}>Remove key</Act>}
+          {p?.has_key && !p.local && <Act variant="ghost" run={async () => { await api("/model", { method: "PUT", json: { provider: f.provider, model: f.model || cur.data.model || "-", base_url: f.base_url, key: "" } }); await api("/model", { method: "PUT", json: { provider: "" } }); await cur.reload(); onSaved(); toast.success("Key removed. Questions now show the passages that fit best.") }}>Remove key</Act>}
         </div>
       </FieldGroup>
     </Page>

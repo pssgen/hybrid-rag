@@ -4,13 +4,12 @@ import threading
 import time
 import uuid
 
-import httpx
 import pytest
 
 from app import indexing as ix, jobs, providers
 from app.db import run
+from tests.conftest import fake_model
 
-dumps = json.dumps  # the fake endpoint has a parameter called json
 TAG = "ZQ" + uuid.uuid4().hex[:6].upper() + "9"
 COL = "t" + uuid.uuid4().hex[:8]
 DOC = f"""# {TAG} Notes
@@ -53,37 +52,43 @@ def ask(client, q, **k):
     return {x["event"]: x["data"] for x in lines}
 
 
-def test_question_over_two_sections_with_citations_and_trace(client, doc):
-    a = ask(client, f"Who leads the team that calibrated {TAG}?")["answer"]
-    assert a["answerable"] and "Quillon Marsh" in a["answer"] and all(c["status"] == "verified" for c in a["claims"])
-    c = next(c for c in a["claims"] if "Quillon" in c["text"])
-    full = ix.load_doc(doc).text
-    assert full[c["doc_start"]:c["doc_end"]] == c["quote"]  # the citation points at exact characters of the document
+def test_chain_over_two_sections_finds_both_and_points_at_the_exact_words(client, doc, model):
+    calls = model(lambda s, m: 'Quillon Marsh leads it [1].\nQuote: "led by Quillon Marsh", "calibrated by Team Zephyrine"')
+    q = f"Who leads the team that calibrated {TAG}?"
+    a = ask(client, q, retrieval={"context_local": 100, "context_online": 100})["answer"]  # too little room for the whole document
+    assert a["answerable"] and not a["doubts"] and all(x["found"] for x in a["quotes"]) and len(calls) == 1
+    c, full = a["quotes"][0], ix.load_doc(doc).text
+    assert full[c["doc_start"]:c["doc_end"]] == c["quote"] == "led by Quillon Marsh" and c["heading"].endswith("Team Zephyrine")
     t = client.get(f"/api/traces/{a['trace_id']}").json()
     d = t["detail"]
     assert d["hops"][0]["answer"] == "Team Zephyrine" and set(d["queries"][0]["results"]) == {"vector", "bm25", "exact", "graph"}
-    assert d["rounds"][0]["reranked"][0]["score"] is not None and d["context"] and d["answer"]["claims"][0]["checks"]["quote_in_source"]
-    names = {s["name"] for s in t["spans"]}
-    assert {"choose_strategy", "understand_query", "search_vector", "search_bm25", "search_graph", "fuse", "rerank", "build_context", "read_answer", "verify_claims", "find_conflicts", "save_provenance"} <= names
-    # answer -> claim -> passage -> document, as a path in the graph
-    assert run("""MATCH (:Question)-[:HAS_RUN]->(r:RetrievalRun {id:$id})-[:PRODUCED]->(:Claim {status:'verified'})-[:CITES]->(c:Chunk)<-[:HAS_CHUNK]-(d:Document {id:$d}) RETURN count(*) AS n""", id=a["trace_id"], d=doc)[0]["n"]
+    assert d["rounds"][0]["reranked"][0]["score"] is not None and d["context"] and d["answer"]["quotes"][0]["found"] and not d["whole"]
+    assert {"understand_query", "search_vector", "search_bm25", "search_graph", "fuse", "rerank", "build_context", "llm_generate", "check_quotes", "check_answer", "save_provenance"} <= {s["name"] for s in t["spans"]}
+    assert any("Team Zephyrine" in x["text"] for x in a["account"]["steps"]) and not a["account"]["unconfirmed"]
+    # answer -> passage -> document, as a path in the graph
+    assert run("""MATCH (:Question)-[:HAS_RUN]->(r:RetrievalRun {id:$id})-[:QUOTES]->(c:Chunk)<-[:HAS_CHUNK]-(d:Document {id:$d}) RETURN count(*) AS n""", id=a["trace_id"], d=doc)[0]["n"]
 
 
-def test_table_answers_are_calculated_from_cells(client, doc):
-    a = ask(client, f"What is the total 2024 cost of the {TAG} probe?")["answer"]
-    assert a["answer"] == "430 EUR" and a["claims"][0]["method"] == "calculation" and len(a["claims"][0]["cells"]) == 2
+def test_a_short_library_is_read_whole_and_always_in_the_same_order(client, doc, model):
+    calls = model(lambda s, m: "It is not there.")
+    for q in ("What does the sensor cost?", "Where does Team Zephyrine work?"):
+        assert not ask(client, q)["answer"]["answerable"]
+    a, b = (c[1][0]["content"].split("Question:")[0] for c in calls)
+    assert a == b and "Trondheim" in a and "| Sensor | 300 | 280 |" in a
 
 
-@pytest.mark.parametrize("q", ["What is the capital of Mongolia?", f"Who designed the {TAG} probe's logo?", "What caused INC-0000?"])
-def test_refuses_without_evidence(client, doc, q):
-    a = ask(client, q)["answer"]
-    assert not a["answerable"] and "sufficient evidence" in a["answer"] and a["reason"] and not a["claims"]
+def test_without_a_model_the_best_passages_are_shown(client, doc):
+    a = ask(client, f"Who calibrated the {TAG} probe?")["answer"]
+    assert not a["answerable"] and a["answer"] == "" and a["method"] == "passages" and "Team Zephyrine" in a["passages"][0]["text"]
 
 
-def test_sources_appear_before_the_answer_and_repeats_are_instant(client, doc):
+def test_sources_then_words_then_the_answer_and_repeats_are_instant(client, doc, model):
+    model(lambda s, m: 'Team Zephyrine calibrated it [1].\nQuote: "calibrated by Team Zephyrine"')
     q = {"question": f"Who calibrated the {TAG} probe exactly?", "filters": {"collection": COL}}
-    events = [json.loads(x)["event"] for x in client.post("/api/ask", json=q).text.splitlines()]
-    assert events.index("sources") < events.index("draft") < events.index("answer") and events.count("answer") == 1
+    lines = [json.loads(x) for x in client.post("/api/ask", json=q).text.splitlines()]
+    events = [x["event"] for x in lines]
+    assert events.index("sources") < events.index("partial") < events.index("answer") and events.count("answer") == 1
+    assert not any("uote" in x["data"] for x in lines if x["event"] == "partial")
     t0 = time.time()
     again = [json.loads(x) for x in client.post("/api/ask", json=q).text.splitlines()]
     assert [x["event"] for x in again] == ["answer"] and again[0]["data"]["cached"] and time.time() - t0 < 1
@@ -94,73 +99,49 @@ def test_sources_appear_before_the_answer_and_repeats_are_instant(client, doc):
 
 
 def test_follow_up_question(client, doc):
-    assert "Trondheim" in ask(client, "Where does it work?", previous="Who leads Team Zephyrine?")["answer"]["answer"]
-
-
-def test_conflict_between_documents(client, doc):
-    res = upload(client, "other.md", f"# Memo\n## {TAG} Probe\nThe {TAG} probe was calibrated by Team Aldebaran in March 2024.\n".encode())
-    finish(client, res)
-    try:
-        a = ask(client, f"Who calibrated the {TAG} probe?")["answer"]
-        assert a["answerable"] and a["conflicts"] and {a["conflicts"][0]["title"]} <= {"other", TAG}
-    finally:
-        client.delete(f"/api/documents/{res[0]['id']}")
-
-
-class FakeModel:
-    """Stands in for an OpenAI-compatible endpoint."""
-
-    def __init__(self, answer, status=200):
-        self.answer, self.status, self.seen = answer, status, []
-
-    def post(self, url, headers=None, json=None, **_):
-        self.seen.append({"url": url, "auth": (headers or {}).get("authorization"), "body": json})
-        req = httpx.Request("POST", url)
-        if self.status != 200:
-            return httpx.Response(self.status, request=req)
-        return httpx.Response(200, request=req, json={"choices": [{"message": {"content": dumps(self.answer)}}], "usage": {"prompt_tokens": 11, "completion_tokens": 7}})
+    r = client.post("/api/search", json={"question": "Where does it work?", "previous": "Who leads Team Zephyrine?", "filters": {"collection": COL}}).json()
+    assert r["rewritten"] and "Team Zephyrine" in r["question"] and "Trondheim" in r["hits"][0]["text"]
 
 
 @pytest.fixture
 def model(client, monkeypatch):
     """Configures a custom endpoint and removes it again."""
-    def setup(answer, status=200):
-        fake = FakeModel(answer, status)
-        monkeypatch.setattr(providers.httpx, "post", fake.post)
+    def setup(reply, status=200):
+        calls = fake_model(monkeypatch, reply, status)
         r = client.put("/api/model", json={"provider": "custom", "model": "m1", "base_url": "http://llm.test/v1", "key": "sk-secret-777"})
         assert r.status_code == 200 and "sk-secret-777" not in r.text
-        return fake
+        return calls
     yield setup
     client.put("/api/model", json={"provider": "custom", "model": "m1", "base_url": "http://llm.test/v1", "key": ""})
     client.put("/api/model", json={"provider": ""})
 
 
-def test_model_answers_are_verified(client, doc, model):
-    fake = model({"answerable": True, "claims": [{"text": f"The {TAG} probe was calibrated by Team Zephyrine.", "source": 1, "quote": "was calibrated by Team Zephyrine"}]})
+def test_request_and_tokens_are_recorded(client, doc, model):
+    calls = model(lambda s, m: 'Team Zephyrine.\nQuote: "calibrated by Team Zephyrine"')
     a = ask(client, f"Who calibrated the {TAG} probe?")["answer"]
-    assert a["answerable"] and a["provider"] == "model" and a["claims"][0]["status"] == "verified"
-    assert fake.seen[0]["url"] == "http://llm.test/v1/chat/completions" and fake.seen[0]["auth"] == "Bearer sk-secret-777" and fake.seen[0]["body"]["response_format"]["json_schema"]["strict"]
+    sent = calls[0][2]
+    assert sent["url"] == "http://llm.test/v1/chat/completions" and sent["headers"]["authorization"] == "Bearer sk-secret-777" and sent["body"]["stream"]
     s = next(s for s in client.get(f"/api/traces/{a['trace_id']}").json()["spans"] if s["name"] == "llm_generate")
     assert s["attrs"]["input_tokens"] == 11 and s["attrs"]["output_tokens"] == 7
 
 
-def test_fabricating_model_is_caught_and_reported(client, doc, model):
-    model({"answerable": True, "claims": [{"text": f"The {TAG} probe was calibrated by NASA.", "source": 1, "quote": "calibrated by NASA"}, {"text": "It costs 999 euros.", "source": 7, "quote": "999"}]})
+def test_invented_answer_is_shown_with_a_clear_mark(client, doc, model):
+    calls = model(lambda s, m: 'NASA calibrated it for 999 euros.\nQuote: "calibrated by NASA"')
     a = ask(client, f"Who calibrated the {TAG} probe?")["answer"]
-    assert "NASA" not in a["answer"] and "999" not in a["answer"] and len(a["rejected"]) == 2 and "Zephyrine" in a["answer"]  # the real sentence is quoted instead
-    assert any("NASA" in x for x in a["account"]["unconfirmed"]) and any("2 withheld" in x["text"] for x in a["account"]["steps"])
+    assert len(calls) == 2 and a["answerable"] and a["doubts"] and a["account"]["unconfirmed"] == a["doubts"]
+    assert any(x["state"] == "retry" for x in a["account"]["steps"]) and "not everything" in a["account"]["summary"]
 
 
 @pytest.mark.parametrize("status,words", [(401, "rejected the API key"), (429, "limiting requests"), (500, "error 500")])
-def test_failing_model_falls_back_to_quoting_and_says_so(client, doc, model, status, words):
-    model({}, status)
+def test_failing_model_shows_the_passages_and_says_why(client, doc, model, status, words):
+    model(None, status)
     a = ask(client, f"Who calibrated the {TAG} probe?")["answer"]
-    assert a["answerable"] and "Zephyrine" in a["answer"]
+    assert not a["answerable"] and words in a["error"] and "Zephyrine" in a["passages"][0]["text"]
     assert any(words in x["text"] and x["state"] == "failed" for x in a["account"]["steps"])
 
 
 def test_key_stays_on_the_server(client, doc, model):
-    model({"answerable": False, "claims": []})
+    model(lambda s, m: "It is not there.")
     a = ask(client, f"Who calibrated the {TAG} probe?")["answer"]
     seen = client.get("/api/model").text + client.get("/api/settings").text + client.get("/api/logs?limit=1000").text + client.get(f"/api/traces/{a['trace_id']}").text + json.dumps(run("MATCH (s:Settings) RETURN s.json AS j"))
     assert "sk-secret-777" not in seen and next(p for p in client.get("/api/model").json()["providers"] if p["id"] == "custom")["has_key"]
@@ -174,33 +155,6 @@ def test_model_settings_validation(client):
     assert client.put("/api/model", json={"provider": "custom", "model": "x", "base_url": "ftp://x"}).status_code in (400, 422)
     assert client.post("/api/model/list", json={"provider": "custom", "base_url": "http://127.0.0.1:9/v1"}).status_code == 502
     assert client.get("/api/model").json()["provider"] == ""
-
-
-def test_orchestrator_explains_itself(client, doc):
-    out = ask(client, f"Who leads the team that calibrated {TAG}?")
-    acc = out["answer"]["account"]
-    t = client.get(f"/api/traces/{out['answer']['trace_id']}").json()["detail"]
-    assert t["plan"]["strategy"] == "chain" and "depends on another fact" in acc["steps"][0]["text"]
-    assert any("Team Zephyrine" in s["text"] for s in acc["steps"]) and any("confirmed" in s["text"] for s in acc["steps"]) and not acc["unconfirmed"]
-
-
-def test_orchestrator_retries_with_a_model_and_reports_it(client, doc, model):
-    model({"answerable": False, "claims": []})
-    a = ask(client, "Where was Team Zephyrine founded?")["answer"]
-    t = client.get(f"/api/traces/{a['trace_id']}").json()["detail"]
-    assert len(t["attempts"]) >= 2 and a["account"]["retries"] >= 1
-    assert sum(s["state"] == "retry" for s in a["account"]["steps"]) == a["account"]["retries"]
-    assert any("founded" in x for x in a["account"]["unconfirmed"])
-
-
-def test_unrelated_questions_are_refused_without_a_second_search(client, doc):
-    a = ask(client, "What is the capital of Mongolia?")["answer"]
-    assert not a["answerable"] and a["account"]["retries"] == 0
-
-
-def test_orchestrator_does_not_retry_for_codes_that_exist_nowhere(client, doc):
-    a = ask(client, "What caused INC-0000?")["answer"]
-    assert a["account"]["retries"] == 0 and "INC-0000" in a["reason"]
 
 
 def test_chunking_is_chosen_per_document(client, doc):
@@ -265,7 +219,8 @@ def test_interrupted_ingestion_resumes_after_restart(client):
     client.delete(f"/api/documents/{p['doc_id']}")
 
 
-def test_concurrent_questions_keep_their_traces_apart(client, doc):
+def test_concurrent_questions_keep_their_traces_apart(client, doc, model):
+    model(lambda s, m: "It is not there." if "Mongolia" in m[0]["content"] else 'Yes.\nQuote: "Team Zephyrine is led by Quillon Marsh"')
     qs, out = ["Who leads Team Zephyrine?", f"Who calibrated the {TAG} probe?", "Where does Team Zephyrine work?", "What is the capital of Mongolia?"], {}
     ts = [threading.Thread(target=lambda q=q: out.update({q: ask(client, q)["answer"]})) for q in qs]
     [t.start() for t in ts]
@@ -282,8 +237,8 @@ def test_large_document(client):
     res = upload(client, "big.md", text.encode())
     finish(client, res)
     took = time.time() - t0
-    a = ask(client, "At which position is valve V-1234 installed?")["answer"]
-    assert "3702" in a["answer"], a
+    r = client.post("/api/search", json={"question": "At which position is valve V-1234 installed?", "filters": {"collection": COL}}).json()
+    assert "3702" in r["hits"][0]["text"] and sum(h["tokens"] for h in r["hits"]) <= 620
     client.delete(f"/api/documents/{res[0]['id']}")
     assert took < 90
 
@@ -335,17 +290,18 @@ def test_uploaded_html_is_served_as_download(client):
     client.delete(f"/api/documents/{res[0]['id']}")
 
 
-def test_dataset_editing_and_experiment(client, doc):
+def test_dataset_editing_and_experiment(client, doc, model):
     d = client.post("/api/datasets", json={"name": "mini", "collection": COL}).json()["id"]
     good = {"q": "Who leads Team Zephyrine?", "answer": "Quillon Marsh", "evidence": [{"doc": TAG, "contains": ["Quillon Marsh"]}]}
     c = client.post(f"/api/datasets/{d}/cases", json=good).json()["id"]
     client.post(f"/api/datasets/{d}/cases", json={"q": "What is the capital of Mongolia?", "type": "unanswerable"})
     assert client.put(f"/api/datasets/{d}/cases/{c}", json={**good, "type": "people"}).json()["id"] == c
-    j = client.post("/api/evaluate", json={"dataset": d, "provider": "extractive", "variants": [{"name": "BM25", "preset": "BM25 only"}, {"name": "Full", "preset": "Orchestrator"}]}).json()["job"]
+    model(lambda s, m: "It is not there." if "Mongolia" in m[0]["content"] else 'Quillon Marsh.\nQuote: "led by Quillon Marsh"')
+    j = client.post("/api/evaluate", json={"dataset": d, "provider": "model", "variants": [{"name": "BM25", "preset": "BM25 only"}, {"name": "Full", "preset": "Default"}]}).json()["job"]
     assert jobs.wait([j], 120)[0]["status"] == "done"
     rs = client.get(f"/api/runs?dataset={d}").json()
     assert {r["name"] for r in rs} == {"BM25", "Full"} and all(r["metrics"]["recall"] == 1 for r in rs)
     full = next(r for r in rs if r["name"] == "Full")
-    assert full["metrics"]["correct"] == 1 and full["metrics"]["abstention_accuracy"] == 1 and full["config"]["methods"] and len(client.get(f"/api/runs/{full['id']}").json()["rows"]) == 2
+    assert full["metrics"]["right"] == 2 and full["metrics"]["wrong"] == 0 and full["config"]["methods"] and len(client.get(f"/api/runs/{full['id']}").json()["rows"]) == 2
     assert client.post("/api/evaluate", json={"dataset": d, "variants": [{"name": "x", "chunking": {"strategy": "nope"}}]}).status_code == 400
     assert client.delete(f"/api/datasets/{d}").status_code == 200 and client.get(f"/api/runs?dataset={d}").json() == []

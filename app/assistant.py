@@ -2,16 +2,47 @@
 
 Questions always go through the documents. The agent's system prompt sets how the answer sounds; the rules that bind it to the
 passages come after it, and the quotes are checked afterwards, so no prompt can switch off sources or checks."""
-from . import agents, conversation as cv
-from .answering import result
+import threading
+import time
+
+from . import agents, conversation as cv, pipeline
+from .answering import passages, result, system
 from .observability import span, trace
-from .providers import LLMError
+from .providers import LLMError, complete, is_local
+from .retrieval import Scope
 from .settings import Filters, get_settings
 
 
 def _talk(text, route, steps, trace_id, unconfirmed=(), **extra):
     return result(True, text, method="chat", doubts=list(unconfirmed)) | {"kind": "chat", "hits": [], "trace_id": trace_id,
             "account": {"summary": "No search was needed.", "steps": [{"state": "done", "text": f"Read this as {route['reason']}."}, *steps], "unconfirmed": list(unconfirmed)}, **extra}
+
+
+_ready: dict = {}
+_one = threading.Lock()
+
+
+def prepare(agent_id=None):
+    """A model on this computer needs most of its time to read. Let it read what every question starts with, and the documents if
+    they are short, while the person is still typing. It keeps that in memory, so the answer then starts at once."""
+    st = get_settings()
+    if not st.provider or not is_local(st.provider, st.base_url) or not _one.acquire(blocking=False):
+        return False
+    try:
+        agent = agents.get(agent_id)
+        ids = agents.scope(agent)
+        small = pipeline.library(Scope(Filters(documents=ids or []), pipeline.profile_id(st.chunking)), st.retrieval.context_local) if ids != [] else None
+        text = f"{passages(small)}\n\nQuestion:" if small else "Question:"
+        key = (st.provider, st.model, system(agent["prompt"]), text)
+        if _ready.get("key") == key and time.time() - _ready["at"] < 240:
+            return False
+        complete(st, system(agent["prompt"]), [{"role": "user", "content": text}], None, 1)
+        _ready.update(key=key, at=time.time())
+        return True
+    except LLMError:
+        return False  # the question itself will report the problem
+    finally:
+        _one.release()
 
 
 def respond(text, chat_id, agent_id, search, emit):

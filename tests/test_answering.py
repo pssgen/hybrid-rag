@@ -35,6 +35,12 @@ def test_quotes_are_found_or_not():
     assert CTX[1]["text"][q[0]["start"]:q[0]["end"]] == "Members pay 10 percent less"
 
 
+def test_a_changed_subject_leaves_the_part_that_is_really_there():
+    at = a.locate("Jonas has joined two years later", CTX[0]["text"])
+    assert CTX[0]["text"][slice(*at)] == "joined two years later"
+    assert a.locate("The press closed on 7 August", CTX[1]["text"]) is None
+
+
 @pytest.mark.parametrize("answer,quotes,ok", [
     ("2 x 80 + 55 = 215 euros.", ["First visit | 80 euros | 55 euros"], True), ("The total is 205 euros.", ["First visit | 80 euros | 55 euros"], False),
     ("He joined in 2018.", ["Dr. Jonas Brandt joined two years later", "founded in 2016"], True), ("He joined in 2021.", ["Dr. Jonas Brandt joined two years later", "founded in 2016"], False),
