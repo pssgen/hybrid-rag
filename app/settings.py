@@ -88,7 +88,7 @@ class RetrievalConfig(Strict):
     weights: dict[Literal[METHODS], float] = {"vector": 1.0, "bm25": 1.0, "exact": 0.5, "graph": 0.5}
     reranker: Literal["none", "cross-encoder", "blend"] = "blend"
     rerank_model: Literal[tuple(RERANK_MODELS)] = RERANK_MODELS[0]
-    rerank_pool: int = Field(24, ge=1, le=100)
+    rerank_pool: int = Field(16, ge=1, le=100)
     decompose: bool = True
     multi_hop: bool = True
     adaptive: bool = True

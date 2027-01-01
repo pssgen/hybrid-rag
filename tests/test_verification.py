@@ -92,6 +92,11 @@ def test_unknown_identifier_means_insufficient_evidence():
     assert not s["sufficient"] and s["missing_identifiers"] == ["INC-9999"]
 
 
+def test_missing_words_are_shown_as_asked():
+    s = sufficiency("What is the CEO's favourite colour?", [hit("1", "Team Falcon is based in Brno.", rerank=-9.0)], -9.0)
+    assert s["missing_terms"] == ["CEO", "favourite", "colour"]
+
+
 def test_duplicates_are_dropped_but_second_sources_are_noted():
     keep, gone = deduplicate([hit("1", TEXT), hit("2", TEXT, title="Copy"), hit("3", "Something else entirely about other things here.")], 0.85)
     assert [h["id"] for h in keep] == ["1", "3"] and gone[0]["duplicate_of"] == "1" and keep[0]["also_in"] == ["Copy"]

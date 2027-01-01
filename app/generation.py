@@ -18,6 +18,10 @@ If the question needs several facts, chain them and give one claim per fact. Onl
 If sources disagree, give one claim for each side. If the sources do not contain the answer, return answerable=false and an empty claims list."""
 
 
+CLEAR = 8.0  # reader margin at which an answer is beyond doubt
+UNSURE = -8.0
+
+
 class Claim(BaseModel):
     text: str
     source: int
@@ -61,7 +65,17 @@ def read_spans(question, ctx, n=6):
         return []
     with span("read_answer", "generation", passages=len(ctx)) as s:
         plain = [_readable(h) for h in ctx]
-        out = qa(question, plain)
+        # best passages first; when they answer clearly, the rest need not be read
+        out = qa(question, plain[:3])
+        if len(plain) > 3 and max(a["margin"] for a in out) < CLEAR:
+            out += qa(question, plain[3:])
+        top = sorted(range(len(out)), key=lambda i: -out[i]["margin"])[:2]
+        # the 8-bit reader is fast but less sure of itself: a close call is decided by the full-precision one
+        if UNSURE < out[top[0]]["margin"] < CLEAR:
+            for i, a in zip(top, qa(question, [plain[i] for i in top], precise=True)):
+                out[i] = a
+            s.set(reread=len(top))
+        s.set(read=len(out))
         kind = answer_type(question)
         for i, (a, t) in enumerate(zip(out, plain)):
             a["source"] = i + 1

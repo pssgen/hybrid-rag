@@ -15,16 +15,18 @@ GOOD = 0.6   # a first answer this confident ends the search
 RETRY = 0.8  # an answer found only by searching longer has to be clearer, because longer searches also find more wrong ones
 
 # Every strategy runs all search methods, which takes milliseconds: leaving one out saved nothing and lost evidence when measured.
-# What differs is the emphasis, the extra searches and how much evidence is kept.
+# Changing the weights per kind of question, and searching tables separately, were measured too: neither ever helped and both
+# added wrong answers, so the first search always uses the configured settings.
+# What differs is which extra searches run and how much evidence is kept.
 ALL = ["vector", "bm25", "exact", "graph"]
 STRATEGIES = {
-    "exact": ("names and codes as written", dict(methods=ALL, weights={"exact": 1.0}, multi_hop=False, decompose=False)),
-    "tables": ("tables first", dict(methods=ALL, tables_first=True, multi_hop=False, decompose=False)),
+    "exact": ("the names and codes in the question", dict(methods=ALL, multi_hop=False, decompose=False)),
+    "tables": ("rows and columns that match the question", dict(methods=ALL, multi_hop=False, decompose=False)),
     "chain": ("one fact at a time across documents", dict(methods=ALL, multi_hop=True)),
     "parts": ("each part of the question on its own", dict(methods=ALL, decompose=True, top_k=8, context_tokens=1500)),
-    "meaning": ("the meaning, even when the words differ", dict(methods=ALL, weights={"vector": 1.5}, multi_hop=False, decompose=False)),
+    "meaning": ("passages with the same meaning", dict(methods=ALL, multi_hop=False, decompose=False)),
     "explain": ("passages that describe the topic", dict(methods=ALL, multi_hop=False, decompose=False, top_k=8, context_tokens=1500)),
-    "wide": ("everything, with more candidates", dict(methods=ALL, depth=80, rerank_pool=40, top_k=8, context_tokens=1600, tables_first=True, llm_rewrite=True)),
+    "wide": ("everything, with more candidates", dict(methods=ALL, depth=80, rerank_pool=30, top_k=8, context_tokens=1600, tables_first=True, llm_rewrite=True)),
 }
 FALLBACK = {"exact": ["wide"], "tables": ["wide"], "chain": ["wide"], "parts": ["wide"], "meaning": ["wide"], "explain": ["wide"]}
 
@@ -63,6 +65,12 @@ def weakness(r, res, retry=False):
     return None
 
 
+def unrelated(r):
+    """Nothing found is even about the topic: a wider search would only bring worse passages."""
+    s = r.sufficiency
+    return s["top_rerank"] < -8 and s["coverage"] < 0.5 and s["reader_margin"] < -8
+
+
 class Orchestrator:
     def __init__(self, question, st, base: RetrievalConfig, provider, previous=None):
         self.question, self.st, self.base, self.provider, self.previous = question, st, base, provider, previous
@@ -77,17 +85,21 @@ class Orchestrator:
             first, why, facts = classify(q, self.base.filters, pid)
             s.set(strategy=first, reason=why)
         t.detail["plan"] = {"strategy": first, "reason": why, "facts": facts}
-        attempts, tried, llm_error = [], [], None
-        queue = [first, *FALLBACK[first]][:MAX_ATTEMPTS]
+        attempts, tried, llm_error, stop = [], [], None, None
+        # The wider search rephrases the question with the connected model. Without one it only repeats the same words: measured,
+        # that rescued none of the questions it was tried on and took seconds each time. The first search then widens itself instead.
+        queue = [first, *(FALLBACK[first] if self.provider == "model" else [])][:MAX_ATTEMPTS]
         while queue:
             name = queue.pop(0)
             label, over = STRATEGIES[name]
             yield f"Searching {label}" if not attempts else f"Searching again: {label}"
             with span("attempt", "orchestrator", number=len(attempts) + 1, strategy=name) as s:
-                cfg = RetrievalConfig(**{**self.base.model_dump(), **over, "weights": {**self.base.weights, **over.get("weights", {})}, "filters": self.base.filters.model_dump()})
+                # a weak first search is followed by the wider one, so it does not also search again within itself
+                inner = {} if attempts or not queue else {"adaptive": False}
+                cfg = RetrievalConfig(**{**self.base.model_dump(), **over, **inner, "filters": self.base.filters.model_dump()})
                 r = pipeline.Retrieval(self.question, self.st, cfg, self.previous).execute()
                 found = {k: t.detail[k] for k in ("queries", "rounds", "hops", "dropped", "sufficiency", "config", "parts", "entities", "original", "rewritten", "profile", "chunking", "context", "chunks")}
-                hopeless = r.sufficiency["missing_identifiers"] and not self._exists(r)
+                hopeless = bool(r.sufficiency["missing_identifiers"] and not self._exists(r)) or unrelated(r)
                 # a model call is expensive: while the evidence is weak and another search is left, search first
                 use = self.provider
                 if use == "model" and (llm_error or (not r.sufficiency["sufficient"] and queue and not hopeless)):
@@ -100,12 +112,15 @@ class Orchestrator:
                     llm_error = str(e)
                     res = pipeline.answer_question(r, "extractive")
                 weak = weakness(r, res, bool(attempts))
+                if weak and hopeless and queue:
+                    stop = "nothing in the documents is about this" if unrelated(r) else "the name or code occurs nowhere"
                 s.set(accepted=not weak, confidence=res["confidence"], weakness=weak)
             attempts.append({"strategy": name, "label": label, "weakness": weak, "confidence": res["confidence"], "answerable": res["answerable"], "passages": len(r.ctx),
                              "candidates": len(r.chunks), "methods": cfg.methods, "detail": found})
             tried.append((r, res, found, weak))
             if not weak or hopeless:
                 break
+        t.detail["stopped"] = stop
         self._choose(t, tried, attempts, llm_error)
 
     def _exists(self, r):
@@ -131,4 +146,5 @@ class Orchestrator:
                 a.pop("detail")  # already at the top level of the trace
         t.detail["attempts"] = attempts
         t.detail["llm_error"] = llm_error
+        res["error"] = llm_error
         self.best = (r, res)

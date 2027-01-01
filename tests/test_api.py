@@ -80,6 +80,19 @@ def test_refuses_without_evidence(client, doc, q):
     assert not a["answerable"] and "sufficient evidence" in a["answer"] and a["reason"] and not a["claims"]
 
 
+def test_sources_appear_before_the_answer_and_repeats_are_instant(client, doc):
+    q = {"question": f"Who calibrated the {TAG} probe exactly?", "filters": {"collection": COL}}
+    events = [json.loads(x)["event"] for x in client.post("/api/ask", json=q).text.splitlines()]
+    assert events.index("sources") < events.index("draft") < events.index("answer") and events.count("answer") == 1
+    t0 = time.time()
+    again = [json.loads(x) for x in client.post("/api/ask", json=q).text.splitlines()]
+    assert [x["event"] for x in again] == ["answer"] and again[0]["data"]["cached"] and time.time() - t0 < 1
+    res = upload(client, "extra.md", f"# Extra\nThe {TAG} probe is blue.\n".encode())  # a changed library must not serve old answers
+    finish(client, res)
+    assert len(client.post("/api/ask", json=q).text.splitlines()) > 1
+    client.delete(f"/api/documents/{res[0]['id']}")
+
+
 def test_follow_up_question(client, doc):
     assert "Trondheim" in ask(client, "Where does it work?", previous="Who leads Team Zephyrine?")["answer"]["answer"]
 
@@ -171,12 +184,18 @@ def test_orchestrator_explains_itself(client, doc):
     assert any("Team Zephyrine" in s["text"] for s in acc["steps"]) and any("confirmed" in s["text"] for s in acc["steps"]) and not acc["unconfirmed"]
 
 
-def test_orchestrator_retries_and_reports_it(client, doc):
-    a = ask(client, "What is the capital of Mongolia?")["answer"]
+def test_orchestrator_retries_with_a_model_and_reports_it(client, doc, model):
+    model({"answerable": False, "claims": []})
+    a = ask(client, "Where was Team Zephyrine founded?")["answer"]
     t = client.get(f"/api/traces/{a['trace_id']}").json()["detail"]
     assert len(t["attempts"]) >= 2 and a["account"]["retries"] >= 1
     assert sum(s["state"] == "retry" for s in a["account"]["steps"]) == a["account"]["retries"]
-    assert any("not found in the evidence" in x for x in a["account"]["unconfirmed"])
+    assert any("founded" in x for x in a["account"]["unconfirmed"])
+
+
+def test_unrelated_questions_are_refused_without_a_second_search(client, doc):
+    a = ask(client, "What is the capital of Mongolia?")["answer"]
+    assert not a["answerable"] and a["account"]["retries"] == 0
 
 
 def test_orchestrator_does_not_retry_for_codes_that_exist_nowhere(client, doc):

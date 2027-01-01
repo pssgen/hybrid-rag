@@ -74,12 +74,15 @@ It uses rules, not a language model, so it is fast, repeatable, and can state th
 |---|---|
 | Depends on another fact ("the team that built X") | Find that fact first, then ask again with it |
 | Has several parts or compares things | Search each part on its own |
-| Its words match table columns | Search tables separately as well, then calculate from cells |
+| Its words match table columns | Calculate from the cells instead of quoting text |
 | Asks why or how | Keep more text |
-| Names a code or a known name | Favour literal matches |
-| Uses none of the documents' words | Favour search by meaning |
+| Anything else | One direct search |
 
-If the evidence or the answer is weak, one wider search follows. An answer found only that way needs higher confidence, because
+All strategies use every search method with the same weights. Different weights per kind of question and a
+separate search of tables were measured; they made results worse and were removed.
+
+If the evidence or the answer is weak, the search is widened with related words. With a connected model, a second and wider
+search follows that also rephrases the question; without one this rescued nothing when measured, so it is skipped. An answer found only that way needs higher confidence, because
 longer searches also find more wrong answers. If a code in the question occurs nowhere, it stops at once. A connected model is
 only called when the evidence is good enough or no other search is left, and if the call fails the sources are quoted instead.
 

@@ -46,6 +46,8 @@ export function Ask({ turns, setTurns, model }: { turns: Any[]; setTurns: Dispat
           const { event, data } = JSON.parse(l)
           if (event === "error") throw new Error(data.detail)
           if (event === "progress") patch({ stage: data })
+          if (event === "sources") patch({ sources: data })
+          if (event === "draft") patch({ draft: data })
           if (event === "answer") { patch({ a: data }); done = true }
         }
       }
@@ -106,7 +108,7 @@ function Turn({ t, retry }: { t: Any; retry: () => void }) {
   return (
     <article className="space-y-4 py-7">
       <h2 className="font-medium text-muted-foreground">{t.q}</h2>
-      {t.error ? <Problem text={t.error} retry={retry} /> : !a ? <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Spinner />{t.stage}</p> : (
+      {t.error ? <Problem text={t.error} retry={retry} /> : !a ? <Waiting t={t} /> : (
         <>
           {a.answerable ? <p className="text-lg leading-relaxed text-pretty break-words">{a.answer}{single && cited.map((n) => <Cite key={n} n={n} onClick={() => show(n)} />)}</p>
             : <div><p className="text-lg text-pretty">{a.answer}</p>{a.reason && <p className="mt-1 text-sm text-muted-foreground">{a.reason}</p>}</div>}
@@ -123,6 +125,15 @@ function Turn({ t, retry }: { t: Any; retry: () => void }) {
     </article>
   )
 }
+
+/** What is known so far: where the answer probably is, then a first reading of it, until the checks are done. */
+const Waiting = ({ t }: { t: Any }) => (
+  <div className="space-y-3">
+    {t.draft && <p className="text-lg leading-relaxed text-muted-foreground break-words">{t.draft.text}</p>}
+    <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Spinner />{t.stage}</p>
+    {t.sources?.length > 0 && <ul className="divide-y rounded-lg border text-sm">{t.sources.map((s: Any, i: number) => <li key={i} className="truncate px-3 py-2.5 text-muted-foreground">{[s.title, (s.heading || "").split(" > ").at(-1), s.page ? `page ${s.page}` : ""].filter((x, j, a) => x && a.indexOf(x) === j).join(", ")}</li>)}</ul>}
+  </div>
+)
 
 const Cite = ({ n, onClick }: { n: number; onClick: () => void }) => <button onClick={onClick} aria-label={`Show source ${n}`} className="ml-1 inline-flex h-5 min-w-5 items-center justify-center rounded bg-secondary px-1 align-middle text-xs font-medium text-secondary-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">{n}</button>
 

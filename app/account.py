@@ -25,6 +25,10 @@ def account(t, r, res):
     for i, a in enumerate(attempts):
         x = d if a.get("chosen") else a["detail"]
         add("done" if i == 0 else "retry", f"{'Searched' if i == 0 else 'Searched again'} {_join(METHODS[m] for m in a['methods'])}{f' in {_n(plan['facts']['documents'], 'document')}' if i == 0 else ''}: {_n(a['candidates'], 'passage')} found, {a['passages']} kept.")
+        for q in x["queries"]:
+            if q["kind"] == "expanded":
+                kept = any(s.name == "adaptive_round" and s.attrs.get("kept") for s in t.spans)
+                add("retry", "The evidence looked thin, so related words from the best passages were searched as well" + ("." if kept else ", but that found nothing better."))
         for h in x["hops"]:
             if h["answer"]:
                 add("done", f"{'Worked out' if h.get('how') == 'inferred' else 'Found'} the fact in between: {h['answer']}." + (" The document does not say this directly; it fits because the next step then has a clear answer." if h.get("how") == "inferred" else ""))
@@ -33,6 +37,8 @@ def account(t, r, res):
         if a["weakness"]:
             last = i == len(attempts) - 1
             add("failed", f"{'Result not good enough' if not last else 'Stopped here'}: {a['weakness']}." + ("" if last else " Tried another way."))
+    if d.get("stopped"):
+        add("skipped", f"No wider search: {d['stopped']}, so more results would not help.")
     if not attempts:
         add("done", f"Searched {_join(METHODS[m] for m in d['config']['methods'])} with fixed settings: {_n(len(d['chunks']), 'passage')} found, {len(r.ctx)} kept.")
     spans = [s for s in t.spans if s.name == "rerank"]

@@ -10,7 +10,7 @@ export function Advanced({ tab, id }: { tab: string; id?: string }) {
   const at = tab in TABS ? tab : "debugger"
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">
-      <div className="mb-6 overflow-x-auto">
+      <div className="mb-6">
         <Tabs value={at} onValueChange={(v) => { location.hash = `advanced/${v}` }}><TabsList>{Object.entries(TABS).map(([k, t]) => <TabsTrigger key={k} value={k}>{t}</TabsTrigger>)}</TabsList></Tabs>
       </div>
       {at === "debugger" && <Debugger id={id} />}

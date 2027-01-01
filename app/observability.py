@@ -35,6 +35,11 @@ if os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
 _tracer = _provider.get_tracer("hybrid-rag")
 
 
+# What the person waiting sees while a stage runs
+STAGES = {"understand_query": "Searching the documents", "rerank": "Comparing the passages with the question", "hop": "Finding the fact in between", "read_answer": "Reading the best passages",
+          "table_reasoning": "Checking the tables", "llm_generate": "Writing the answer", "verify_claims": "Checking the answer against the sources", "find_conflicts": "Looking for contradictions"}
+
+
 def redact(d):
     return {k: "[redacted]" if any(s in k.lower() for s in SECRET) else v for k, v in d.items()}
 
@@ -86,6 +91,7 @@ class Trace:
         self.kind, self.title = kind, title
         self.id, self.started = uuid.uuid4().hex, datetime.now(timezone.utc).isoformat()
         self.spans, self.detail, self.memo = [], {}, {}
+        self.emit = None  # (event, data) callback for the person waiting: progress, sources, draft
 
 
 @contextmanager
@@ -99,6 +105,8 @@ def span(name, component, **attrs):
             s.offset = round((s.t0 - tr.t0) * 1000, 1)
             tr.spans.append(s)
         token = _span.set(s)
+        if tr and tr.emit and name in STAGES:
+            tr.emit("progress", STAGES[name])
         try:
             yield s
         except Exception as e:

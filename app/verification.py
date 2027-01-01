@@ -89,6 +89,9 @@ def verify(claims, ctx, question, threshold):
                 item["quote_start"], item["quote_end"] = at
                 if at[0] >= (h["prefix_len"] or 0):  # position in the whole document
                     item["doc_start"], item["doc_end"] = (h["start"] + x - (h["prefix_len"] or 0) for x in at)
+                if _plain(c["text"]) == _plain(c["quote"]):  # copied from the source, so it supports itself
+                    item["entailment"] = 1.0
+                    continue
                 for w in windows(h, c["text"], at):
                     pairs.append((w, c["text"]))
                     owner.append(i)
@@ -122,49 +125,49 @@ def _plain(s):
 
 
 def find_conflicts(claims, pool, question, model):
-    """Other passages that contradict a verified claim about the same subject."""
+    """Other passages that contradict a verified claim about the same subject. Cheap text rules come first, so the models
+    only see sentences that could really be about the same thing."""
     good = [c for c in claims if c["status"] == "verified" and c.get("chunk")]
     with span("find_conflicts", "verification", claims=len(good)) as s:
-        cands = []
-        for h in pool[:12]:
-            if h["kind"].startswith("table") or h["kind"] == "code":
-                continue
-            subject = h["heading"].split(" > ")[-1] if h["heading"] else h["title"]
-            for a, b in sentence_spans(h["text"]):
-                if b - a > 15:
-                    cands.append((h, a, b, f"{subject}: {h['text'][a:b]}"))
-        cands = cands[:50]
-        if not good or not cands:
+        heads, suspects = {h["id"]: h for h in pool}, []
+        label = lambda h: h["heading"].split(" > ")[-1] if h["heading"] else h["title"]
+        asked = {x.lower() for x in codes(question)}
+        for c in good:
+            own = f"{label(heads[c['chunk']])}: {c['quote']}" if c["chunk"] in heads else c["text"]
+            subj, names = _subjects(own) | asked, set(entities_in(c["quote"]))
+            for h in pool[:12]:
+                if h["kind"].startswith("table") or h["kind"] == "code":
+                    continue
+                for a, b in sentence_spans(h["text"]):
+                    other = h["text"][a:b]
+                    if b - a <= 15 or _plain(other) == _plain(c["quote"]) or (h["doc"] == c["doc"] and other in (c["quote"], c["text"])) or not _comparable(c["quote"], other):
+                        continue
+                    p = f"{label(h)}: {other}"
+                    # the entailment model calls any two different facts contradictory, so both must be about the same named thing
+                    if not subj & (_subjects(p) | _subjects(h["title"])):
+                        continue
+                    # a shared first word ('Hardware is covered...') is weaker than a shared name: then the sentences may
+                    # differ only in the disputed value, and sections about different versions rule it out
+                    named = names & set(entities_in(other)) or (_subjects(c["quote"]) & _subjects(other) if numbers(_label(own)) == numbers(_label(p)) and _same_words(c["quote"], other) else set())
+                    if not named and not (_same_section(own, p) and _same_words(c["quote"], other)):
+                        continue
+                    # section names help only when the sentences do not share a named subject themselves
+                    x, y = (c["quote"], other) if named else (own, p)
+                    suspects.append((c, h, a, b, own, p, x, y))
+        s.set(suspects=len(suspects))
+        if not suspects:
             return []
-        heads = {h["id"]: h for h in pool}
-        texts = [f"{(heads[c['chunk']]['heading'].split(' > ')[-1] or heads[c['chunk']]['title'])}: {c['quote']}" if c["chunk"] in heads else c["text"] for c in good]
-        sim = cosine_matrix(embed(texts, model), embed([p for *_, p in cands], model))
-        pairs, meta = [], []
-        for i, c in enumerate(good):
-            subj = _subjects(texts[i]) | {x.lower() for x in codes(question)}
-            for j in sorted(range(len(cands)), key=lambda j: -sim[i][j])[:6]:
-                h, a, b, p = cands[j]
-                same_place = h["doc"] == c["doc"] and h["text"][a:b] in (c["quote"], c["text"]) or _plain(h["text"][a:b]) == _plain(c["quote"])
-                # the entailment model calls any two different facts contradictory, so both must be about the same named thing
-                if same_place or sim[i][j] < 0.72 or not subj & (_subjects(p) | _subjects(h["title"])):
-                    continue
-                # section names help only when the sentences do not share a named subject themselves
-                q2 = h["text"][a:b]
-                named = set(entities_in(c["quote"])) & set(entities_in(q2))
-                # a shared first word ('Hardware is covered...') is weaker: sections about different versions rule it out
-                # then the sentences may differ only in the disputed value, not in what they talk about
-                named = named or (_subjects(c["quote"]) & _subjects(q2) if numbers(_label(texts[i])) == numbers(_label(p)) and _same_words(c["quote"], q2) else set())
-                if not named and not (_same_section(texts[i], p) and _same_words(c["quote"], q2)):
-                    continue
-                x, y = (c["quote"], h["text"][a:b]) if named else (texts[i], p)
-                pairs += [(y, x), (x, y)]
-                meta.append((c, h, a, b, float(sim[i][j])))
-        res, out = nli(pairs), []
-        for k, (c, h, a, b, sm) in enumerate(meta):
-            lo, x = sorted((res[2 * k]["contradiction"], res[2 * k + 1]["contradiction"]))
-            if x >= CONTRADICTS and lo >= 0.5 and _comparable(c["quote"], h["text"][a:b]):
+        suspects = suspects[:20]
+        sim = [float(cosine_matrix([u], [v])[0][0]) for u, v in zip(*(lambda e: (e[::2], e[1::2]))(embed([t for x in suspects for t in (x[4], x[5])], model)))]
+        near = [(k, *x) for k, x in zip(sim, suspects) if k >= 0.72]
+        first = nli([(y, x) for *_, x, y in near])
+        hot = [(r["contradiction"], x) for r, x in zip(first, near) if r["contradiction"] >= 0.5]
+        out = []
+        for (one, (sm, c, h, a, b, *_)), back in zip(hot, nli([(x, y) for _, (*_, x, y) in hot])):
+            lo, hi = sorted((one, back["contradiction"]))
+            if hi >= CONTRADICTS and lo >= 0.5:
                 out.append({"claim": c["text"], "claim_source": heads[c["chunk"]]["title"] if c["chunk"] in heads else "", "other": h["text"][a:b], "title": h["title"], "heading": h["heading"],
-                            "page": h["page"], "chunk": h["id"], "doc": h["doc"], "score": round(x, 3), "similarity": round(sm, 3)})
+                            "page": h["page"], "chunk": h["id"], "doc": h["doc"], "score": round(hi, 3), "similarity": round(sm, 3)})
         s.set(conflicts=len(out))
         return list({o["other"]: o for o in out}.values())[:3]
 
@@ -193,6 +196,11 @@ def _comparable(a, b):
     return len(x & y) / max(min(len(x), len(y)), 1) >= 0.4
 
 
+def _words(question, stems):
+    """The question's own words for a set of stems, in the order asked."""
+    return list(dict.fromkeys(w for w in re.findall(r"\w+(?:[-.]\w+)*", question) if content_terms(w) & stems))
+
+
 def sufficiency(question, ctx, best_margin, table_hit=False):
     """Is there enough evidence? Identifiers in the question must occur in it, and its words should be covered."""
     text = " ".join(f"{h['title']} {h['heading']} {h['text']}" for h in ctx)
@@ -203,4 +211,4 @@ def sufficiency(question, ctx, best_margin, table_hit=False):
     # an answer span is not enough when most of the question's words appear nowhere in the evidence
     reads = best_margin > (0 if cover >= 0.5 else WEAK_COVER_MARGIN)
     ok = bool(ctx) and not missing and (table_hit or reads or (top > 0 and cover >= 0.5))
-    return {"sufficient": ok, "coverage": round(cover, 3), "missing_identifiers": missing, "missing_terms": sorted(want - have)[:8], "top_rerank": round(top, 2), "reader_margin": round(best_margin, 2)}
+    return {"sufficient": ok, "coverage": round(cover, 3), "missing_identifiers": missing, "missing_terms": _words(question, want - have)[:8], "top_rerank": round(top, 2), "reader_margin": round(best_margin, 2)}

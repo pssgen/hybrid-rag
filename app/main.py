@@ -5,6 +5,7 @@ import os
 import queue
 import threading
 import uuid
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from typing import Literal
 from urllib.parse import quote, urlsplit
@@ -13,9 +14,10 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, Response, Uploa
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import evaluate as ev, indexing as ix, jobs, observability as obs, pipeline, providers
+from . import evaluate as ev, indexing as ix, jobs, models, observability as obs, pipeline, providers
 from .chunking import chunk_document
 from .db import init_schema, ping, run
 from .extraction import SUPPORTED, ExtractionError, expand_zip
@@ -34,6 +36,7 @@ async def lifespan(_):
     if (moved or missing) and not run("MATCH (j:Job {kind:'reindex'}) WHERE j.status IN ['queued','running'] RETURN 1 AS x LIMIT 1"):
         jobs.enqueue("reindex", "Updating the search index")
     jobs.start()
+    threading.Thread(target=models.warm_up, daemon=True).start()
     obs.log("started")
     yield
     jobs.stop()
@@ -59,7 +62,8 @@ async def request_context(req: Request, call_next):
             return JSONResponse({"detail": f"Something went wrong. Look up request {rid} in Observability."}, 500, {"x-request-id": rid})
         res.headers["x-request-id"] = rid
         if req.url.path == "/" or req.url.path.startswith("/static"):
-            res.headers["cache-control"] = "no-cache"
+            # built files carry a hash in their name, so they never change
+            res.headers["cache-control"] = "public, max-age=31536000, immutable" if req.url.path.startswith("/static/assets/") else "no-cache"
             res.headers["content-security-policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
         return res
     finally:
@@ -72,7 +76,8 @@ async def bad_value(_, e):
     return JSONResponse({"detail": str(e)[:500]}, 400)
 
 
-app.mount("/static", StaticFiles(directory=ROOT / "static"))
+# compressed here only: compressing the API would hold back streamed answers
+app.mount("/static", GZipMiddleware(StaticFiles(directory=ROOT / "static"), minimum_size=1000))
 
 
 @app.get("/")
@@ -173,6 +178,7 @@ def image(image_id: str):
 
 @app.delete("/api/documents/{doc_id}")
 def remove(doc_id: str):
+    _answers.clear()
     if not ix.delete_document(doc_id):
         raise HTTPException(404, "No such document")
     return {"deleted": doc_id}
@@ -230,14 +236,36 @@ class Ask(BaseModel):
         return cfg.model_copy(update={"filters": self.filters}) if self.filters else cfg
 
 
+_answers: OrderedDict = OrderedDict()
+
+
+def _answer_key(a, cfg):
+    """Everything an answer depends on. Any change to the documents, settings or model gives a new key."""
+    lib = run("""MATCH (d:Document) OPTIONAL MATCH (d)-[x:INDEXED_IN]->(p:Profile {id:$p}) RETURN count(DISTINCT d) AS n, toString(max(d.created)) AS newest, toString(max(x.at)) AS indexed, count(x) AS ready""",
+              p=ix.profile_id(get_settings().chunking))[0]
+    return json.dumps([a.question.strip().lower(), a.previous, a.provider, a.orchestrate, cfg.model_dump(mode="json"), get_settings().model_dump(mode="json"), lib], sort_keys=True)
+
+
+def _remember(key, data):
+    _answers[key] = data
+    while len(_answers) > 200:
+        _answers.popitem(last=False)
+
+
 @app.post("/api/ask")
 def ask(a: Ask):
     """JSON lines: {"event": "progress"|"retrieval"|"answer"|"error", "data": ...}"""
     cfg, q = a.config(), queue.Queue()
+    key = _answer_key(a, cfg)
+    if hit := _answers.get(key):
+        _answers.move_to_end(key)
+        return StreamingResponse(iter([json.dumps({"event": "answer", "data": {**hit, "cached": True}}, default=str) + "\n"]), media_type="application/x-ndjson")
 
     def work():  # one thread from start to end, because the trace lives in context variables
         try:
-            for name, data in pipeline.ask(a.question, cfg, a.provider, a.previous, orchestrate=a.orchestrate):
+            for name, data in pipeline.ask(a.question, cfg, a.provider, a.previous, orchestrate=a.orchestrate, emit=lambda name, data: q.put((name, data))):
+                if name == "answer" and not data.get("error"):  # a fallback answer must not outlive the outage
+                    _remember(key, data)
                 q.put((name, data))
         except (LLMError, ValueError) as e:
             q.put(("error", {"detail": str(e)}))
@@ -307,6 +335,7 @@ def model_put(m: ModelIn):
         m.known()
         if m.key is not None:
             kept = providers.set_key(m.provider, m.key.strip(), m.base_url)
+    _answers.clear()  # a new key can change answers without changing any setting
     save_settings(AppSettings(**{**get_settings().model_dump(), "provider": m.provider, "model": m.model.strip() if m.provider else "", "base_url": m.base_url.strip() if m.provider == "custom" else ""}))
     return {"provider": m.provider, "model": m.model, "key": kept}
 

@@ -10,7 +10,33 @@ from .settings import EMBED_MODELS, ROOT
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 CACHE = str(ROOT / "models")
 NLI_REPO, NLI_FILE = "cross-encoder/nli-deberta-v3-small", "onnx/model_quint8_avx2.onnx"
-QA_REPO, QA_FILE = "onnx-community/tinyroberta-squad2-ONNX", "onnx/model_fp16.onnx"
+QA_REPO, QA_FILE, QA_PRECISE = "onnx-community/tinyroberta-squad2-ONNX", "onnx/model_int8.onnx", "onnx/model_fp16.onnx"
+# 8-bit versions of the rerankers: about 2.5 times faster with the same ranking quality on the benchmark
+RERANK_ONNX = {"Xenova/ms-marco-MiniLM-L-6-v2": ("Xenova/ms-marco-MiniLM-L-6-v2", "onnx/model_quantized.onnx"), "Xenova/ms-marco-MiniLM-L-12-v2": ("Xenova/ms-marco-MiniLM-L-12-v2", "onnx/model_quantized.onnx"),
+               "BAAI/bge-reranker-base": ("Xenova/bge-reranker-base", "onnx/model_quantized.onnx")}
+
+
+def _full_speed():
+    """Windows runs programs without a visible window in power-saving mode on slow cores, which made every model here about
+    four times slower. This opts only this process out; its priority stays normal."""
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes as w
+
+    class State(ctypes.Structure):
+        _fields_ = [("Version", w.ULONG), ("ControlMask", w.ULONG), ("StateMask", w.ULONG)]
+    try:
+        k = ctypes.WinDLL("kernel32")
+        k.GetCurrentProcess.restype = w.HANDLE
+        k.SetProcessInformation.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+        st = State(1, 1, 0)  # ProcessPowerThrottling: control execution speed, throttling off
+        k.SetProcessInformation(k.GetCurrentProcess(), 4, ctypes.byref(st), ctypes.sizeof(st))
+    except (OSError, AttributeError):
+        pass  # older Windows without this setting
+
+
+_full_speed()
 # ONNX defaults to every core, which on laptops with mixed core types is about three times slower than a few
 THREADS = int(os.getenv("MODEL_THREADS", "0")) or max(2, min(6, (os.cpu_count() or 4) // 2))
 _load = threading.Lock()       # lru_cache alone would let two threads load the same model twice
@@ -21,12 +47,6 @@ _cpu = threading.Semaphore(2)  # more parallel sessions than this only thrash th
 def _embedder(model):
     from fastembed import TextEmbedding
     return TextEmbedding(model, cache_dir=CACHE, threads=THREADS)
-
-
-@lru_cache
-def _reranker(model):
-    from fastembed.rerank.cross_encoder import TextCrossEncoder
-    return TextCrossEncoder(model, cache_dir=CACHE, threads=THREADS)
 
 
 def _hub(repo, file):
@@ -44,6 +64,7 @@ def _onnx(repo, file):
     opts = ort.SessionOptions()
     opts.log_severity_level = 3
     opts.intra_op_num_threads = THREADS
+    opts.add_session_config_entry("session.intra_op.allow_spinning", "0")  # idle threads must not burn CPU that others need
     tok = Tokenizer.from_file(_hub(repo, "tokenizer.json"))
     # set once here: changing it per call is not safe when several threads share the tokenizer
     tok.enable_truncation(512, strategy="only_first" if repo == NLI_REPO else "only_second")
@@ -115,9 +136,14 @@ def rerank_scores(query, texts, model="Xenova/ms-marco-MiniLM-L-6-v2"):
 
 
 def _rerank(query, texts, model):
-    m = _get(_reranker, model)
-    with _cpu:
-        return _by_length(list(texts), lambda xs: [float(s) for s in m.rerank(query, xs, batch_size=4)])
+    sess, tok = _get(_onnx, *RERANK_ONNX[model])
+
+    def score(xs):
+        out = []
+        for i in range(0, len(xs), 6):
+            out += [float(v) for v in _run(sess, [tok.encode(query, t) for t in xs[i:i + 6]], 1 if "bge" in model else 0)[0][:, 0]]
+        return out
+    return _by_length(texts, score)
 
 
 def _run(sess, encs, pad_id):
@@ -153,13 +179,13 @@ def _nli(pairs):
     return out
 
 
-def qa(question, texts, max_answer=40):
-    return [dict(a) for a in _remember("qa", [(question, t) for t in texts], lambda idx: _qa(question, [texts[i] for i in idx], max_answer))]
+def qa(question, texts, max_answer=40, precise=False):
+    return [dict(a) for a in _remember("qa", [(precise, question, t) for t in texts], lambda idx: _qa(question, [texts[i] for i in idx], max_answer, QA_PRECISE if precise else QA_FILE))]
 
 
-def _qa(question, texts, max_answer):
+def _qa(question, texts, max_answer, file):
     """Best answer span per text. `margin` > 0 means the model prefers the span over 'no answer' (SQuAD 2)."""
-    sess, tok = _get(_onnx, QA_REPO, QA_FILE)
+    sess, tok = _get(_onnx, QA_REPO, file)
     out = []
     for i in range(0, len(texts), 3):
         encs = [tok.encode(question, t) for t in texts[i:i + 3]]
@@ -184,3 +210,21 @@ def cosine_matrix(a, b):
     a /= np.linalg.norm(a, axis=1, keepdims=True) + 1e-9
     b /= np.linalg.norm(b, axis=1, keepdims=True) + 1e-9
     return a @ b.T
+
+
+def warm_up():
+    """Load the models a question needs in the background at startup, so that the first question does not wait for them."""
+    from .observability import log
+    from .settings import get_settings
+    if os.getenv("WARM_UP", "1") == "0":
+        return
+    try:
+        st = get_settings()
+        embed_query("warm up", st.chunking.embed_model)
+        rerank_scores("warm up", ["warm up"], st.retrieval.rerank_model)
+        qa("warm up?", ["warm up"])
+        qa("warm up?", ["warm up"], precise=True)
+        nli([("warm up", "warm up")])
+        log("models_ready", "models")
+    except Exception:  # the first question loads them instead and reports any problem
+        log("warm_up_failed", "models", "WARNING", exc=True)

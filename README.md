@@ -12,9 +12,6 @@ documents do not hold the answer.
 
 Neo4j stores everything: files, search indexes, the knowledge graph, traces and results.
 
-> **Work in progress.** The orchestrator is still being tuned against the fixed default, final benchmark results are not in yet, and
-> the Docker image has not been built yet.
-
 ## Start
 
 You need Docker and [uv](https://docs.astral.sh/uv/).
@@ -39,7 +36,43 @@ credential store, a key lasts until restart, or can be set as an environment var
 
 With an online provider, your question and the passages found are sent to it. Everything else stays on your computer.
 
-<!-- results -->
+## Results
+
+Measured with `app.evaluate` on 83 questions about 26 invented documents: text, tables, scans, images, Office files, code, data,
+contradictions and questions without an answer. Answers were quotes, without a language model.
+
+| 35 held-out questions, run once after tuning | First version | Now |
+|---|---|---|
+| Correct answers | 32% | **86%** |
+| Wrong answers given | 17 | 3 to 4 |
+| Unanswerable questions refused | 0 of 7 | 5 to 6 of 7 |
+| Recall@5 | 39% | 98% |
+| MRR | 0.37 | 0.98 |
+
+The first version could not read 11 of the 26 files, which explains part of the gap. On the 48 development questions, the
+current version answers 82.5% correctly with no wrong answer.
+
+The ranges are fixed settings against the orchestrator. **Without a connected model the orchestrator was not better than fixed
+settings**: the same 86% correct, but one more wrong answer. The step that caused it has since been removed. Its second
+search only runs with a connected model, and that has not been benchmarked yet.
+
+Known weak spots: questions worded very differently from the documents are often refused, "top speed" can be read as "highest
+value", and short words in the question can match the wrong passage. The set is small and was written by the author of the
+software, so test with your own documents under Advanced, Evaluation.
+
+### Speed
+
+Both versions loaded side by side and asked the same questions in turn, on a laptop without a graphics card:
+
+| Question | Before | After | First sources visible | CPU time |
+|---|---|---|---|---|
+| Simple | 6.2 s | **0.8 s** | 0.2 s | 23 to 3 s |
+| Table | 5.8 s | **2.6 s** | 0.3 s | 20 to 6 s |
+| Multi-step | 13.2 s | **1.8 s** | 0.1 s | 57 to 11 s |
+| Refusal | 14.6 s | **1.0 s** | 0.2 s | 47 to 6 s |
+
+Times grow when other programs keep the processor busy. Most of the gain came from stopping Windows from running the models in
+power-saving mode, 8-bit models, and not checking what cannot matter. Answers written by a model take as long as that model needs.
 
 ## Logs and traces
 

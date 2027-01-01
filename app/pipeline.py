@@ -1,7 +1,9 @@
 """One question from text to verified answer. Every decision is recorded in the trace for the Retrieval Debugger."""
+import contextvars
 import json
 import math
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from . import generation as gen, query as qy, reranking as rr, retrieval as rt, tableqa, verification as ver
 from .db import run
@@ -10,6 +12,7 @@ from .indexing import ensure_profile, missing_documents, profile_id
 from .observability import current, log, span, trace
 from .settings import AppSettings, RetrievalConfig, get_settings
 
+_pool = ThreadPoolExecutor(12, thread_name_prefix="search")
 NO_EVIDENCE = "The available documents do not provide sufficient evidence to answer this question."
 # Logistic weights over [retrieval, reader, coverage, verified share, table]. Replaced by calibration on an evaluation set.
 DEFAULT_CAL = {"bias": -3.2, "w": [1.2, 2.2, 1.6, 2.0, 1.6], "source": "default"}
@@ -36,8 +39,10 @@ class Retrieval:
     def _search(self, text, kind, weight, depth, scope):
         entry = {"text": text, "kind": kind, "weight": weight, "results": {}}
         self.queries.append(entry)
-        for m in self.cfg.methods:
-            hits = rt.search(m, text, depth, scope, self.model)
+        # the searches wait on the database, not on this process, so they run side by side
+        jobs = [(m, _pool.submit(contextvars.copy_context().run, rt.search, m, text, depth, scope, self.model)) for m in self.cfg.methods]
+        for m, job in jobs:
+            hits = job.result()
             self.lists.append((m, weight, hits))
             entry["results"][m] = [{"id": h["id"], "rank": i, "score": round(h["score"], 4), **({"paths": h["paths"]} if h.get("paths") else {})} for i, h in enumerate(hits, 1)]
             for h in hits:
@@ -46,6 +51,9 @@ class Retrieval:
     def _rank(self, question, reason, pool=None):
         """Fuse all lists so far, rerank against `question`, and keep the best score a passage ever got."""
         fused = rt.fuse(self.lists, self.cfg)
+        t = current()
+        if t is not None and t.emit and not self.rounds:  # first sight of the sources, before any model has read them
+            t.emit("sources", [{"doc": h["doc"], "title": h["title"], "heading": h["heading"], "page": h["page"]} for h in fused[:3]])
         before = {h["id"]: i for i, h in enumerate(fused, 1)}
         ranked = rr.rerank(question, fused, self.cfg.model_copy(update={"rerank_pool": min(pool or 100, self.cfg.rerank_pool)}))
         self.rounds.append({"reason": reason, "question": question, "fused": [
@@ -130,7 +138,7 @@ class Retrieval:
         main = self._rank(self.q, "initial")
         final_q, firsts = self._hop(scope) if cfg.multi_hop else (None, [])
         if final_q:
-            second = self._rank(final_q, "after resolving hops")
+            second = self._rank(final_q, "after resolving hops", 14)
             # the chain itself is the evidence, so its links come first, then both rankings in turn
             order = [second[0]] if second else []
             order += [f["hit"] for f in firsts]
@@ -195,6 +203,9 @@ class Retrieval:
 
     def _read(self):
         self.spans = gen.read_spans(self.answer_q, self.ctx, self.cfg.top_k)
+        t, a = current(), self.spans[0] if self.spans else None
+        if t is not None and t.emit and a and a["margin"] > 0 and not self.st.provider and not qy.is_open(self.q):
+            t.emit("draft", {"text": a["answer"], "title": self.ctx[a["source"] - 1]["title"]})
 
 
 def tables_for(hits):
@@ -322,13 +333,14 @@ def check_index(st):
     return len(missing_documents(pid))
 
 
-def ask(question, cfg=None, provider=None, previous=None, save=True, st=None, only_search=False, orchestrate=None):
+def ask(question, cfg=None, provider=None, previous=None, save=True, st=None, only_search=False, orchestrate=None, emit=None):
     """Yields ('retrieval', ...), then ('answer', ...). provider: 'extractive' forces quoting; otherwise the configured model is used."""
     from . import orchestrator as orc
     st = st or get_settings()
     cfg = cfg or st.retrieval
     provider = "extractive" if provider == "extractive" or not st.provider else "model"
     with trace("question" if save else "evaluation_question", question) as t:
+        t.emit = emit
         if only_search or not (st.orchestrate if orchestrate is None else orchestrate):
             r = Retrieval(question, st, cfg, previous).execute()
             yield "retrieval", _found(t, r)
@@ -343,10 +355,10 @@ def ask(question, cfg=None, provider=None, previous=None, save=True, st=None, on
             r, res = run_.best
             yield "retrieval", _found(t, r)
         finish(t, r, res)
-        if save:
+        yield "answer", {**res, "trace_id": t.id, "hits": [source_view(h, i) for i, h in enumerate(r.ctx, 1)]}
+        if save:  # bookkeeping happens after the answer is on screen
             with span("save_provenance", "graph"):
                 _save(t.id, r, res)
-        yield "answer", {**res, "trace_id": t.id, "hits": [source_view(h, i) for i, h in enumerate(r.ctx, 1)]}
 
 
 def _found(t, r):
