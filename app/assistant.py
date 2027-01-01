@@ -102,7 +102,7 @@ def _converse(text, r, history, agent, st, emit, tid):
     emit("progress", "Rewording the last answer")
     steps = [{"state": "skipped", "text": "No new search: this is the last answer in other words."}]
     try:
-        out, open_ = cv.reword(last["answer"], f"{task} The user's words: {text}", agent, st, lambda t: emit("partial", t))
+        out, open_ = cv.reword(last["answer"], f"{task} The user's words: {text}", agent, st, lambda t: emit("partial", t), r["sort"] == "translate" and (r.get("language") or "").lower() != "english")
     except LLMError as e:
         return _talk(last["answer"], r, [*steps, {"state": "failed", "text": f"The model could not be used: {e} This is the earlier answer."}], tid) | keep
     steps.append({"state": "failed" if open_ else "done", "text": "Compared names and numbers with the earlier answer" + (", and not everything could be confirmed." if open_ else ": nothing was added.")})

@@ -44,6 +44,7 @@ def test_a_changed_subject_leaves_the_part_that_is_really_there():
 @pytest.mark.parametrize("answer,quotes,ok", [
     ("2 x 80 + 55 = 215 euros.", ["First visit | 80 euros | 55 euros"], True), ("The total is 205 euros.", ["First visit | 80 euros | 55 euros"], False),
     ("He joined in 2018.", ["Dr. Jonas Brandt joined two years later", "founded in 2016"], True), ("He joined in 2021.", ["Dr. Jonas Brandt joined two years later", "founded in 2016"], False),
+    ("2018.", ["joined two years later"], True), ("He joined in 2019.", ["joined two years later"], False),
     ("It opened on 21 August.", ["opened again 16 days later"], True), ("A member pays 72 euros.", ["First visit | 80 euros", "Members pay 10 percent less"], True),
     ("Dr. Jonas Brandt runs it.", ["He runs the children's ward"], True), ("It is run by Petra Olsen.", ["He runs the children's ward"], False), ("An X-ray costs 1200 euros.", ["X-ray | 1,200 euros"], True)])
 def test_numbers_and_names_must_come_from_the_quotes(answer, quotes, ok):
@@ -98,6 +99,11 @@ def test_refusal_needs_no_quote(replies):
 def test_an_agent_cannot_smuggle_facts_into_a_refusal(replies):
     replies("It is not there. But the capital of France is Paris.")
     assert "Paris" not in a.answer(ST, "What is the capital?", CTX, "Be helpful.")["answer"]
+
+
+def test_codes_do_not_make_a_short_answer_foreign():
+    assert a.is_english("The old sorting machine handled 9 tonnes an hour / 3 = 3 tonnes an hour.")
+    assert a.is_english("Arr! The KX5E04D7 pump moves 340 litres per minute.") and not a.is_english("Die Pumpe KX5E04D7 bewegt 340 Liter pro Minute.")
 
 
 def test_local_endpoints_are_recognised():
