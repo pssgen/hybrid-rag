@@ -135,3 +135,7 @@ npm run build    # writes to static/
 - The checks make unsupported claims rare, not impossible. Open the source before relying on an important answer.
 
 More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+
+## License
+
+[Apache License 2.0](LICENSE)
