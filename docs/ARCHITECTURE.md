@@ -113,8 +113,9 @@ long plain text as small passages with their surroundings.
 4. Remove repeats, swap small passages for their parents, and fill the context up to a token limit.
 5. Check whether the evidence is sufficient. If not, search once more with expanded terms and keep that only if it helped.
 6. Break the question into thing, property and unit. Accept an answer only from a clause that states this property for this thing; an
-   unknown property has to be named in the text, otherwise the question is refused. Compare things by calculation, and only when every
-   one of them has a value. The same check applies to statements written by a model. Calculate from table cells when the question clearly matches rows and columns. Otherwise quote, or ask the connected model.
+   unknown property has to be named in the text, otherwise the question is refused. To know what a clause is about, each passage is
+   read in order: "It" continues with the last subject, while "The platform is 61 metres long" says nothing about the train. Compare things by calculation, and only when every
+   one of them has a value. Totals and baskets ("two adult tickets and one child ticket") follow the same rule. The same check applies to statements written by a model. Calculate from table cells when the question clearly matches rows and columns. Otherwise quote, or ask the connected model.
 7. Check every claim: source, quote, numbers and units, entailment. Claims that fail are withheld.
 8. Look for other passages that contradict a verified claim, and show them.
 9. Estimate confidence and refuse below the minimum.

@@ -45,7 +45,7 @@ contradictions, comparisons and questions without an answer. Answers were quotes
 
 | 35 test questions | First version | Run once after tuning | Now |
 |---|---|---|---|
-| Correct answers | 32% | 86% | 89% |
+| Correct answers | 32% | 86% | 86% |
 | Wrong answers given | 17 | 3 to 4 | **0** |
 | Unanswerable questions refused | 0 of 7 | 5 to 6 of 7 | 7 of 7 |
 | Recall@5 | 39% | 98% | 98% |
@@ -63,15 +63,17 @@ in the documents but the property asked for is not ("What is the price of ..." w
 
 ### Properties and comparisons
 
-Generated questions about made-up products: properties that are stated, missing, in another unit, or compared between two things.
+Generated questions about made-up things: values that are stated, missing, in another unit, compared, ranked, added up, or stated for
+something else in the next sentence. The held-out part uses other things and other wordings than the part used for fixing, and only its
+totals were looked at.
 
-| Held-out part, totals only were looked at | Before | After (two draws) |
-|---|---|---|
-| Wrong answers | 43 of 285 (15%) | **0 of 571** |
-| Answerable questions refused | 39% | 5 to 6% |
+| Held-out part | Wrong before | Wrong now | Refused although answerable, before | Now |
+|---|---|---|---|---|
+| Catalogue sentences ("The Vega 120 telescope weighs 5 kg") | 43 of 285 | **0 of 281** | 39% | 4% |
+| Running text with plain names and "It" | 39 of 300 | **0 of 295** | 44% | 4% |
 
-The held-out part uses other products and other wordings than the part used for fixing, but the same author wrote both, in
-simple catalogue sentences. Real documents are messier. Run it with `python scripts/property_tests.py held`.
+"Before" and "now" are different random draws of the same size. The same author wrote both parts and the texts are simple English, so
+expect mistakes in real documents. Run it with `python scripts/property_tests.py held --style story`.
 
 ### Conversation
 

@@ -127,6 +127,12 @@ def mentioning(terms, scope, limit=300):
                    WITH c, 0.0 AS score ORDER BY c.doc, c.pos LIMIT $k RETURN {FIELDS}""", terms=[t.lower() for t in terms], k=limit, **scope.params)
 
 
+def neighbours(docs, scope, limit=200):
+    """The passages of a few documents in reading order; empty for long documents, where that would mix up unrelated things."""
+    rows = run(f"""MATCH (c:Chunk_{scope.pid}) WHERE c.doc IN $d WITH c, 0.0 AS score ORDER BY c.doc, c.pos LIMIT $k RETURN {FIELDS}""", d=list(docs), k=limit + 1)
+    return rows if len(rows) <= limit else []
+
+
 def search(method, q, k, scope, model):
     with span(f"search_{method}", "retrieval", depth=k) as s:
         hits = {"vector": lambda: vector_search(q, k, scope, model), "bm25": lambda: _fulltext("ft", lucene_query(q), k, scope),

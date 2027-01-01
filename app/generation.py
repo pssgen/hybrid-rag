@@ -130,6 +130,9 @@ def _same(a, b):
     return a in b or b in a
 
 
+CONTINUES = re.compile(r"(?:after that|otherwise|however|but|in that case|then|from then on|later|if not|in all other cases|except|unless|this does not|exceptions?)\b", re.I)
+
+
 def explain(question, ctx):
     """For open questions without a short answer: the sentences that best match the question."""
     cands = [(i, h["text"][a:b]) for i, h in enumerate(ctx[:4], 1) if not h["kind"].startswith("table") for a, b in sentence_spans(h["text"])]
@@ -140,7 +143,20 @@ def explain(question, ctx):
         scores = rerank_scores(question, [f"{ctx[i - 1]['heading']}: {s}" for i, s in cands])
     best = sorted(zip(scores, cands), key=lambda x: -x[0])
     keep = [c for s, c in best[:3] if s > 0 and s > best[0][0] - 3]
-    return [{"text": s, "source": i, "quote": s} for i, s in keep]
+    out = []
+    for i, s in keep:  # half a rule misleads: 'After that, half is refunded' belongs to the sentence before it, and the other way round
+        text = ctx[i - 1]["text"]
+        spans = [text[a:b] for a, b in sentence_spans(text)]
+        k = spans.index(s)
+        a = b = k
+        while a > 0 and CONTINUES.match(spans[a]):
+            a -= 1
+        while b + 1 < len(spans) and CONTINUES.match(spans[b + 1]):
+            b += 1
+        for t in spans[a:b + 1]:
+            if (i, t) not in out:
+                out.append((i, t))
+    return [{"text": s, "source": i, "quote": s} for i, s in out[:5]]
 
 
 def llm_rewrites(st, q):

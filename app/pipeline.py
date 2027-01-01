@@ -205,7 +205,7 @@ class Retrieval:
     def _read(self):
         self.spans = gen.read_spans(self.answer_q, self.ctx, self.cfg.top_k)
         t, a = current(), self.spans[0] if self.spans else None
-        if t is not None and t.emit and a and a["margin"] > 0 and not qy.is_open(self.q):
+        if t is not None and t.emit and a and a["margin"] > 0 and not qy.is_open(self.q) and not qy.is_rule(self.q):
             h = self.ctx[a["source"] - 1]
             # with a model, the sentence itself: it stands on its own while the written answer is prepared
             t.emit("draft", {"text": gen.quote_in(a["sentence"], h["text"]) or a["answer"] if self.st.provider else a["answer"], "title": h["title"], "quote": bool(self.st.provider)})
@@ -265,9 +265,9 @@ def _quoted(r, rejected):
     """(short answer, claims) as source sentences, found by the reader without a language model."""
     cfg, q, claims, short = r.cfg, r.answer_q, [], ""
     pieces = []
-    if qy.is_open(q) and facts.understand(q)["form"] is None and r.sufficiency["coverage"] >= 0.3:
+    if (qy.is_open(q) or qy.is_rule(q)) and facts.understand(q)["form"] is None and r.sufficiency["coverage"] >= 0.3:
         claims = gen.explain(q, r.ctx)
-    for part in [] if qy.is_open(q) else r.parts or [q]:
+    for part in [] if claims or qy.is_open(q) else r.parts or [q]:
         sp = gen.read_spans(part, r.ctx, cfg.top_k) if r.parts else r.spans
         a, cl = gen.extractive(part, r.ctx, sp)
         if a:
@@ -288,15 +288,22 @@ def _from_facts(r, asked, provider):
     """(short answer, claims, comparison, question) from values stated in the text, without any language model."""
     with span("read_facts", "generation", form=asked["form"], property=asked["prop"]) as s:
         scope = rt.Scope(r.cfg.filters, r.pid)
-        words = asked["things"] or [w for w in (asked.get("nounword"),) if w]
+        several = asked["form"] in ("compare", "total", "basket")
+        words = asked["things"] or [w.rstrip("s") for w in (asked.get("nounword"), *(i.split()[-1] for _, i in asked.get("pairs", [])), (asked["prop"] or "").removeprefix("#").split(" ")[-1]) if w]
         ids = {h["id"] for h in r.ctx}
-        found = r.ctx + [h for h in rt.mentioning(words, scope) if h["id"] not in ids] if words and (asked["things"] or asked["form"] == "compare") else list(r.ctx)
+        found = r.ctx + [h for h in rt.mentioning(words, scope) if h["id"] not in ids] if words and (asked["things"] or several) else list(r.ctx)
         res, used, short = None, [], ""
-        if asked["form"] == "compare":
-            res = facts.compare(asked, found)
-            if "missing" in res and provider == "model" and (again := gen.parse_comparison(r.st, r.q)):
+        if several:
+            # a passage that starts with 'It' needs the one before it, and an item without the value has to be seen too
+            docs = {h["doc"] for h in found}
+            if len(docs) <= 3:
+                seen = {h["id"] for h in found}
+                found += [h for h in rt.neighbours(docs, scope) if h["id"] not in seen]
+            found.sort(key=lambda h: (h["doc"], h["start"]))
+            res = facts.solve(asked, found)
+            if asked["form"] == "compare" and "missing" in res and provider == "model" and (again := gen.parse_comparison(r.st, r.q)):
                 asked = {**asked, **again}
-                res = facts.compare(asked, found)
+                res = facts.solve(asked, found)
             used, short = res.get("facts", []), res.get("answer", "")
         elif asked["prop"] and asked["things"]:
             used = facts.lookup(asked, found)
@@ -330,7 +337,9 @@ def answer_question(r: Retrieval, provider):
     missing, versus, looked = r.sufficiency["missing_identifiers"], None, []
     if r.ctx and not missing:
         table, claims = _table_claims(r)
-        asked = facts.understand(r.q if facts.understand(r.q)["form"] == "compare" else q)
+        asked = facts.understand(r.q)
+        if asked["form"] not in ("compare", "total", "basket"):
+            asked = facts.understand(q)
         if not table and asked["form"]:
             short, claims, versus, asked = _from_facts(r, asked, provider)
             looked = claims  # found without a model; stands in if the model's own statements fail
@@ -353,7 +362,7 @@ def answer_question(r: Retrieval, provider):
                     c["status"], c["reason"] = "unsupported", "it does not state what was asked"
             if looked and not any(c["status"] == "verified" for c in claims):
                 claims += [{**c, "method": "quote"} for c in ver.verify(looked, r.ctx, r.q, st.verify_entailment)]
-        sure = None if versus else r.spans[0] if r.spans and r.spans[0]["margin"] > 4 and not qy.is_open(q) else None
+        sure = None if versus else r.spans[0] if r.spans and r.spans[0]["margin"] > 4 and not qy.is_open(q) and not qy.is_rule(q) else None
         told = " ".join(c["text"] for c in claims if c["status"] == "verified").lower()
         if provider == "model" and not table and sure and (not told or any(c["status"] != "verified" for c in claims)) and sure["answer"].lower() not in told:
             # the model's statement failed its check, but the sentence that answers the question is known: quote it instead

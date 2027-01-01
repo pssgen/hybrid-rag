@@ -142,9 +142,17 @@ BARE = re.compile(r"\b(?:interval|delay|revenue|budget|cost|uptime|margin|rate|r
 OPEN = re.compile(r"^(?:how (?:is|are|was|were|do|does|did|can|could|should|would|will|to|come)\b|why\b|explain\b|describe\b|tell\b|summari[sz]e\b|what caused\b|what happen)", re.I)
 
 
+RULE = re.compile(r"\b(?:if|when|once|unless) (?:i|we|you|my)\b|^(?:am i|are we|may i|can i|can we|do i|must i|should i|what happens)\b", re.I)
+
+
 def is_open(q):
     """Questions that need a statement, not a short span."""
     return bool(OPEN.match(q))
+
+
+def is_rule(q):
+    """'What refund do I get if I cancel a day before' asks what a rule means for a case: the whole rule is the answer."""
+    return bool(RULE.search(q)) and not asked_kinds(q)
 
 
 def asked_kinds(q):

@@ -51,3 +51,35 @@ def test_present_property_is_still_answered(client, q, answer):
 def test_comparison_without_the_values_says_what_is_missing(client):
     a = ask(client, "Which lantern is cheaper, the K7 or the K9?")
     assert not a["answerable"] and "no price" in a["reason"]
+
+
+FERRIES = """# Our ferries
+
+The Osprey carries 420 passengers and 60 cars. It is 88 metres long and cruises at 17 knots. It was built in 2008. The harbour is 12 metres deep. The Heron carries 310 passengers and 75 cars. It is 74 metres long and cruises at 21 knots. It was built in 2015. The Kestrel carries 95 passengers and no cars. It cruises at 33 knots.
+
+## Tickets
+An adult ticket costs 18 euros. A child ticket costs 9 euros. Tickets can be refunded in full up to 48 hours before departure. After that, half of the fare is refunded.
+"""
+
+
+@pytest.fixture(scope="module")
+def ferries(client):
+    r = client.post("/api/documents", files=[("files", ("ferries.md", FERRIES.encode()))], data={"collection": COL + "f"}).json()
+    jobs.wait([r[0]["job"]], 90)
+    yield lambda q: [json.loads(x) for x in client.post("/api/ask", json={"question": q, "filters": {"collection": COL + "f"}}).text.splitlines()][-1]["data"]
+    client.delete(f"/api/documents/{r[0]['id']}")
+
+
+@pytest.mark.parametrize("q,parts", [
+    ("How much do two adult tickets and one child ticket cost?", ["45 euros"]), ("Which ferry is the fastest?", ["Kestrel, by 12 knots"]), ("Which is older, the Osprey or the Heron, and by how many years?", ["Osprey, by 7 years"]),
+    ("Which ferry carries more cars, the Osprey or the Heron?", ["Heron, by 15"]), ("How many passengers can the ferries carry in total?", ["825 passengers"]), ("How fast is the Heron?", ["21 knots"]), ("When was the Osprey built?", ["2008"]),
+    ("What refund do I get if I cancel 24 hours before departure?", ["in full up to 48 hours", "After that, half"])])
+def test_running_text_is_understood(ferries, q, parts):
+    a = ferries(q)
+    assert a["answerable"] and all(p in a["answer"] for p in parts), (a["answer"], a["reason"])
+
+
+@pytest.mark.parametrize("q,reason", [("Which ferry is the shortest?", "no length for Kestrel"), ("How long is the Kestrel?", ""), ("How deep is the Osprey?", ""), ("When was the Kestrel built?", ""), ("How much do two senior tickets cost?", "no price for senior tickets")])
+def test_running_text_refuses_what_is_not_stated(ferries, q, reason):
+    a = ferries(q)
+    assert not a["answerable"] and reason in a["reason"] and "None" not in a["answer"] + a["reason"], (a["answer"], a["reason"])

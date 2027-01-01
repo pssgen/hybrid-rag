@@ -116,7 +116,7 @@ K = [psg("The Model K7 lantern weighs 2.4 kg and runs for 31 hours. The Model K9
 
 def compare(q, passages=None):
     from app import facts
-    return facts.compare(facts.understand(q), passages or K)
+    return facts.solve(facts.understand(q), passages or K)
 
 
 @pytest.mark.parametrize("q,start", [
@@ -127,7 +127,7 @@ def test_comparisons_are_calculated(q, start):
     assert compare(q)["answer"].removeprefix("Model ").startswith(start)
 
 
-@pytest.mark.parametrize("q,words", [("Which is cheaper, the K7 or the K9?", "no price for K7 or K9"), ("Which is heavier, the K7 or the K11?", "no weight for K11"), ("Which lantern is taller?", "no height"), ("Which lantern is better?", "cannot tell which property"), ("Which scooter is faster?", "two things")])
+@pytest.mark.parametrize("q,words", [("Which is cheaper, the K7 or the K9?", "no price for K7 or K9"), ("Which is heavier, the K7 or the K11?", "no weight for K11"), ("Which lantern is taller?", "not give a height for two things"), ("Which lantern is better?", "cannot tell which property"), ("Which scooter is faster?", "two things")])
 def test_no_winner_without_every_value(q, words):
     assert words in compare(q)["missing"]
 
