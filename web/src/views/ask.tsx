@@ -1,6 +1,7 @@
 import { ArrowUpIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, MinusIcon, PaperclipIcon, RotateCcwIcon, TriangleAlertIcon, XIcon } from "lucide-react"
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
+import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
+import type { Chat } from "@/App"
 import { Loading, Pick, Problem } from "@/components/common"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -8,32 +9,31 @@ import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import { Spinner } from "@/components/ui/spinner"
-import { collectionName, plural, problem, useLoad, type Any } from "@/lib/api"
+import { plural, problem, useLoad, type Any } from "@/lib/api"
 import { JobList, UploadArea, useJobs, useUpload } from "@/views/documents"
 
-export function Ask({ turns, setTurns, model }: { turns: Any[]; setTurns: Dispatch<SetStateAction<Any[]>>; model: Any }) {
+export function Ask({ chat, model }: { chat: Chat; model: Any }) {
+  const { turns, setTurns } = chat
+  const agents = useLoad<Any[]>("/agents")
   const docs = useLoad<Any[]>("/documents")
   const jobs = useJobs(docs.reload)
   const { pick, input } = useUpload(jobs.poll)
   const [text, setText] = useState("")
-  const [scope, setScope] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const end = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
-  const cols = [...new Set((docs.data ?? []).map((d) => d.collection as string))]
-  // your own documents come first; the samples are only searched when nothing else is there or when chosen
-  const where = scope ?? (cols.includes("sample") && cols.length > 1 ? cols.find((c) => c !== "sample")! : "")
-  useEffect(() => { if (turns.length) end.current?.scrollIntoView({ block: "end" }) }, [turns.length])
+  const agent = agents.data?.find((x) => x.id === chat.agent) ?? agents.data?.[0]
+  useEffect(() => { if (turns.length) end.current?.scrollIntoView({ block: "end" }) }, [turns.length, turns.at(-1)?.a, turns.at(-1)?.error])
 
   async function send(question: string) {
     const q = question.trim()
     if (q.length < 2 || busy) return
     setText(""); setBusy(true)
-    const id = Date.now(), previous = turns.at(-1)?.q
+    const id = Date.now()
     const patch = (p: Any) => setTurns((ts) => ts.map((t) => (t.id === id ? { ...t, ...p } : t)))
     setTurns((ts) => [...ts, { id, q, stage: "Reading the question" }])
     try {
-      const r = await fetch("/api/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: q, previous, filters: { collection: where || null } }) })
+      const r = await fetch("/api/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: q, chat: chat.id, agent: agent?.id }) })
       if (!r.ok || !r.body) throw new Error(problem(await r.json().catch(() => null), r.status))
       const rd = r.body.pipeThrough(new TextDecoderStream()).getReader()
       let buf = "", done = false
@@ -76,7 +76,7 @@ export function Ask({ turns, setTurns, model }: { turns: Any[]; setTurns: Dispat
           <div className={turns.length ? "flex-1 divide-y" : "flex flex-1 flex-col justify-end pb-4 sm:flex-none sm:pt-[26vh]"}>
             {!turns.length && <h1 className="text-2xl font-semibold tracking-tight">What do you want to know?</h1>}
             {turns.map((t) => <Turn key={t.id} t={t} retry={() => { setTurns((ts) => ts.filter((x) => x !== t)); void send(t.q) }} />)}
-            <div ref={end} className="scroll-mb-40" />
+            <div ref={end} className="scroll-mb-56" />
           </div>
           <div className={`sticky bottom-0 bg-background pt-2 pb-4 `}>
             <JobList {...jobs} compact />
@@ -85,8 +85,8 @@ export function Ask({ turns, setTurns, model }: { turns: Any[]; setTurns: Dispat
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(text) } }} />
               <InputGroupAddon align="block-end">
                 <InputGroupButton size="icon-sm" aria-label="Add documents" title="Add documents" onClick={pick}><PaperclipIcon /></InputGroupButton>
-                {cols.length > 1 && <Pick size="sm" className="border-0" label="Search in" value={where} onChange={setScope} items={[["", "All documents"], ...cols.map((c): [string, string] => [c, collectionName(c)])]} />}
-                {turns.length > 0 && <InputGroupButton onClick={() => { if (!busy) setTurns([]) }}>New chat</InputGroupButton>}
+                {agents.data && agent && <Pick size="sm" className="max-w-44 border-0" label="Agent" value={agent.id} onChange={(v) => { if (v === "+") location.hash = "agents"; else chat.setAgent(v) }} items={[...agents.data.map((x): [string, string] => [x.id, x.name]), ["+", "Manage agents"]]} />}
+                {turns.length > 0 && <InputGroupButton onClick={() => { if (!busy) chat.restart() }}>New chat</InputGroupButton>}
                 <InputGroupButton variant="default" size="icon-sm" className="ml-auto rounded-full aria-disabled:opacity-50" aria-label="Ask" aria-disabled={busy || text.trim().length < 2} onClick={() => void send(text)}>{busy ? <Spinner /> : <ArrowUpIcon />}</InputGroupButton>
               </InputGroupAddon>
             </InputGroup>
@@ -110,9 +110,10 @@ function Turn({ t, retry }: { t: Any; retry: () => void }) {
       <h2 className="font-medium text-muted-foreground">{t.q}</h2>
       {t.error ? <Problem text={t.error} retry={retry} /> : !a ? <Waiting t={t} /> : (
         <>
-          {a.answerable ? <p className="text-lg leading-relaxed text-pretty break-words">{a.answer}{single && cited.map((n) => <Cite key={n} n={n} onClick={() => show(n)} />)}</p>
+          {a.answerable ? <p className="text-lg leading-relaxed text-pretty whitespace-pre-line break-words">{a.answer}{single && cited.map((n) => <Cite key={n} n={n} onClick={() => show(n)} />)}</p>
             : <div><p className="text-lg text-pretty">{a.answer}</p>{a.reason && <p className="mt-1 text-sm text-muted-foreground">{a.reason}</p>}</div>}
           {!single && a.claims.length > 0 && <ul className="space-y-1.5 text-sm">{a.claims.map((c: Any, i: number) => <li key={i} className="text-pretty break-words">{c.text}<Cite n={c.source} onClick={() => show(c.source)} /></li>)}</ul>}
+          {a.limited && <p className="text-sm"><a href="#model" className="underline underline-offset-2">Connect a model</a> for free conversation and for changing an answer.</p>}
           {a.conflicts.map((c: Any, i: number) => <Alert key={i}><TriangleAlertIcon /><AlertTitle>The sources disagree</AlertTitle><AlertDescription>{[c.title, c.heading].filter(Boolean).join(", ")}: “{c.other}”</AlertDescription></Alert>)}
           {cited.length > 0 && (
             <div ref={list} className="divide-y rounded-lg border">
@@ -172,7 +173,7 @@ function Account({ a }: { a: Any }) {
       )}
       <Collapsible>
         <CollapsibleTrigger className="group flex items-center gap-1.5 rounded text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-          <ChevronRightIcon className="size-4 shrink-0 transition-transform group-data-panel-open:rotate-90" />{acc.summary}{a.answerable && ` ${a.confidence >= 0.75 ? "High" : a.confidence >= 0.5 ? "Medium" : "Low"} confidence.`}
+          <ChevronRightIcon className="size-4 shrink-0 transition-transform group-data-panel-open:rotate-90" />{acc.summary}{a.answerable && a.confidence != null && ` ${a.confidence >= 0.75 ? "High" : a.confidence >= 0.5 ? "Medium" : "Low"} confidence.`}
         </CollapsibleTrigger>
         <CollapsibleContent>
           <ol className="mt-3 space-y-2 pl-1">

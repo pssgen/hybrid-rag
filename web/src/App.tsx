@@ -1,9 +1,10 @@
 import { FileTextIcon, MessageSquareIcon, SlidersHorizontalIcon, SparklesIcon } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Toaster } from "@/components/ui/sonner"
 import { api, useLoad, useRoute, type Any } from "@/lib/api"
 import { Advanced } from "@/views/advanced"
+import { Agents } from "@/views/agents"
 import { Ask } from "@/views/ask"
 import { DocumentDetail, Documents } from "@/views/documents"
 import { Model } from "@/views/model"
@@ -12,11 +13,10 @@ const NAV = [["ask", "Ask", MessageSquareIcon], ["documents", "Documents", FileT
 
 export default function App() {
   const [view = "", arg, arg2] = useRoute()
-  const at = NAV.some(([k]) => k === view) ? view : "ask"
-  // the conversation lives here, so changing pages does not lose it
-  const [turns, setTurns] = useState<Any[]>([])
+  const at = view === "agents" || NAV.some(([k]) => k === view) ? view : "ask"
+  const chat = useChat()
   const model = useLoad("/model", [at])
-  useEffect(() => { document.title = `${NAV.find(([k]) => k === at)![1]} - Hybrid RAG` }, [at])
+  useEffect(() => { document.title = `${NAV.find(([k]) => k === at)?.[1] ?? "Agents"} - Hybrid RAG` }, [at])
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
       <header className="sticky top-0 z-20 border-b bg-background">
@@ -32,7 +32,8 @@ export default function App() {
         </div>
       </header>
       <main className="flex flex-1 flex-col">
-        {at === "ask" && <Ask turns={turns} setTurns={setTurns} model={model.data} />}
+        {at === "ask" && <Ask chat={chat} model={model.data} />}
+        {at === "agents" && <Agents use={(id) => { chat.setAgent(id); location.hash = "ask" }} />}
         {at === "documents" && (arg ? <DocumentDetail id={arg} /> : <Documents />)}
         {at === "model" && <Model onSaved={model.reload} />}
         {at === "advanced" && <Advanced tab={arg || "debugger"} id={arg2} />}
@@ -41,5 +42,22 @@ export default function App() {
     </div>
   )
 }
+
+/** The current chat. It is stored on the server; the browser only remembers which one it is. */
+function useChat() {
+  const [id, setId] = useState(() => localStorage.getItem("chat") ?? crypto.randomUUID())
+  const [agent, setAgentState] = useState(() => localStorage.getItem("agent") ?? "default")
+  const [turns, setTurns] = useState<Any[]>([])
+  useEffect(() => {
+    localStorage.setItem("chat", id)
+    let stop = false
+    api(`/chats/${id}`).then((c) => { if (!stop && c.turns.length) { setTurns((now) => (now.length ? now : c.turns.map((t: Any, i: number) => ({ id: i, ...t })))); setAgentState(c.agent) } }).catch(() => { /* the page itself reports an unreachable app */ })
+    return () => { stop = true }
+  }, [id])
+  const setAgent = useCallback((a: string) => { localStorage.setItem("agent", a); setAgentState(a) }, [])
+  const restart = useCallback(() => { void api(`/chats/${id}`, { method: "DELETE" }).catch(() => {}); setTurns([]); setId(crypto.randomUUID()) }, [id])
+  return { id, agent, setAgent, turns, setTurns, restart }
+}
+export type Chat = ReturnType<typeof useChat>
 
 export const loadSamples = () => api("/sample", { json: {} })

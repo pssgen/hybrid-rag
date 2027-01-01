@@ -212,6 +212,8 @@ def delete_document(doc_id):
         t.run("MATCH (d:Document {id:$id})-[:HAS_CHUNK|HAS_PAGE|HAS_SECTION|HAS_TABLE|HAS_IMAGE]->(n) DETACH DELETE n", id=doc_id).consume()
         t.run("MATCH (d:Document {id:$id}) OPTIONAL MATCH (d)-[:HAS_FILE]->(f) DETACH DELETE d WITH f WHERE f IS NOT NULL AND NOT (f)<-[:HAS_FILE]-() DETACH DELETE f", id=doc_id).consume()
         t.run("MATCH (e:Entity) WHERE NOT (e)<-[:MENTIONS]-() DETACH DELETE e").consume()
+        for c in t.run("MATCH (c:Chat) WHERE c.turns CONTAINS $id RETURN c.id AS id, c.turns AS t", id=doc_id).data():
+            t.run("MATCH (c:Chat {id:$c}) SET c.turns=$t", c=c["id"], t=json.dumps([x for x in json.loads(c["t"]) if doc_id not in json.dumps(x)])).consume()
     with span("delete_document", "graph"):
         write_tx(tx)
     return True

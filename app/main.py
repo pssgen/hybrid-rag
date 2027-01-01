@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import evaluate as ev, indexing as ix, jobs, models, observability as obs, pipeline, providers
+from . import agents, assistant, evaluate as ev, indexing as ix, jobs, models, observability as obs, pipeline, providers
 from .chunking import chunk_document
 from .db import init_schema, ping, run
 from .extraction import SUPPORTED, ExtractionError, expand_zip
@@ -227,6 +227,8 @@ class Ask(BaseModel):
     provider: Literal["extractive"] | None = None  # quote the sources even if a model is configured
     orchestrate: bool | None = None
     previous: str | None = Field(None, max_length=2000)
+    chat: str | None = Field(None, pattern=r"^[\w-]{8,64}$")
+    agent: str | None = Field(None, max_length=64)
     retrieval: dict | None = None
     filters: Filters | None = None
 
@@ -239,11 +241,11 @@ class Ask(BaseModel):
 _answers: OrderedDict = OrderedDict()
 
 
-def _answer_key(a, cfg):
+def _answer_key(a, question, previous, cfg):
     """Everything an answer depends on. Any change to the documents, settings or model gives a new key."""
     lib = run("""MATCH (d:Document) OPTIONAL MATCH (d)-[x:INDEXED_IN]->(p:Profile {id:$p}) RETURN count(DISTINCT d) AS n, toString(max(d.created)) AS newest, toString(max(x.at)) AS indexed, count(x) AS ready""",
               p=ix.profile_id(get_settings().chunking))[0]
-    return json.dumps([a.question.strip().lower(), a.previous, a.provider, a.orchestrate, cfg.model_dump(mode="json"), get_settings().model_dump(mode="json"), lib], sort_keys=True)
+    return json.dumps([question.strip().lower(), previous, a.provider, a.orchestrate, cfg.model_dump(mode="json"), get_settings().model_dump(mode="json"), lib], sort_keys=True)
 
 
 def _remember(key, data):
@@ -252,20 +254,30 @@ def _remember(key, data):
         _answers.popitem(last=False)
 
 
-@app.post("/api/ask")
-def ask(a: Ask):
-    """JSON lines: {"event": "progress"|"retrieval"|"answer"|"error", "data": ...}"""
-    cfg, q = a.config(), queue.Queue()
-    key = _answer_key(a, cfg)
+def _search(a, question, cfg, previous, emit):
+    """The document pipeline with the answer cache in front."""
+    key = _answer_key(a, question, previous, cfg)
     if hit := _answers.get(key):
         _answers.move_to_end(key)
-        return StreamingResponse(iter([json.dumps({"event": "answer", "data": {**hit, "cached": True}}, default=str) + "\n"]), media_type="application/x-ndjson")
+        yield "answer", {**hit, "cached": True}
+        return
+    for name, data in pipeline.ask(question, cfg, a.provider, previous, orchestrate=a.orchestrate, emit=emit):
+        if name == "answer" and not data.get("error"):  # a fallback answer must not outlive the outage
+            _remember(key, data)
+        yield name, data
+
+
+@app.post("/api/ask")
+def ask(a: Ask):
+    """JSON lines: {"event": "progress"|"sources"|"draft"|"retrieval"|"answer"|"error", "data": ...}
+    With a chat id, the message goes through the assistant: agents, small talk and follow-ups. Without one, straight to the documents."""
+    cfg, q = a.config(), queue.Queue()
+    emit = lambda name, data: q.put((name, data))
 
     def work():  # one thread from start to end, because the trace lives in context variables
         try:
-            for name, data in pipeline.ask(a.question, cfg, a.provider, a.previous, orchestrate=a.orchestrate, emit=lambda name, data: q.put((name, data))):
-                if name == "answer" and not data.get("error"):  # a fallback answer must not outlive the outage
-                    _remember(key, data)
+            events = assistant.respond(a.question, a.chat, a.agent, lambda question, c, e: _search(a, question, c, None, e), emit) if a.chat else _search(a, a.question, cfg, a.previous, emit)
+            for name, data in events:
                 q.put((name, data))
         except (LLMError, ValueError) as e:
             q.put(("error", {"detail": str(e)}))
@@ -279,6 +291,48 @@ def ask(a: Ask):
         while (item := q.get()) is not None:
             yield json.dumps({"event": item[0], "data": item[1]}, default=str) + "\n"
     return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+# --- agents and chats -------------------------------------------------------------------------------------------
+class AgentIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    prompt: str = Field("", max_length=4000)
+    collections: list[str] = Field([], max_length=50)
+    documents: list[str] = Field([], max_length=500)
+
+
+@app.get("/api/agents")
+def agent_list():
+    return agents.all_agents()
+
+
+@app.post("/api/agents")
+@app.put("/api/agents/{aid}")
+def agent_save(a: AgentIn, aid: str | None = None):
+    if aid and not any(x["id"] == aid and not x["builtin"] for x in agents.all_agents()):
+        raise HTTPException(404, "No such agent, or it is the built-in one")
+    if not a.name.strip():
+        raise HTTPException(400, "Give the agent a name.")
+    return {"id": agents.save({**a.model_dump(), "name": a.name.strip(), "prompt": a.prompt.strip()}, aid)}
+
+
+@app.delete("/api/agents/{aid}")
+def agent_delete(aid: str):
+    if not agents.delete(aid):
+        raise HTTPException(404, "No such agent, or it is the built-in one")
+    return {"deleted": aid}
+
+
+@app.get("/api/chats/{cid}")
+def chat_get(cid: str):
+    c = agents.chat_get(cid)
+    return {"id": cid, "agent": c["agent"] if c else None, "turns": [{"q": t["message"], "a": t["payload"]} for t in c["turns"]] if c else []}
+
+
+@app.delete("/api/chats/{cid}")
+def chat_delete(cid: str):
+    agents.chat_delete(cid)
+    return {"deleted": cid}
 
 
 @app.post("/api/search")

@@ -32,6 +32,9 @@ app/
   generation.py   answers: quoted or written by a model
   verification.py claim checks, conflicts, evidence sufficiency
   pipeline.py     one search and answer attempt, confidence, provenance
+  assistant.py    one chat message from start to finish
+  conversation.py what kind of message it is, small talk, rewording and its checks
+  agents.py       agents and stored chats
   orchestrator.py picks a strategy per question, checks the result, retries
   account.py      the plain-language account, built from the trace
   evaluate.py     datasets, metrics, experiments, calibration
@@ -55,7 +58,7 @@ web/              interface source (React, shadcn/ui), built into static/
 (Question)-[:HAS_RUN]->(RetrievalRun)-[:RETRIEVED {rank, rerank}]->(Chunk)
 (RetrievalRun)-[:PRODUCED]->(Claim)-[:CITES {quote, doc_start, doc_end}]->(Chunk)
 (Dataset)-[:HAS_CASE]->(Case)      (Dataset)-[:HAS_RUN]->(EvalRun)
-(Job) (Trace) (Settings)
+(Job) (Trace) (Settings) (Agent) (Chat)
 ```
 
 Two things from the original wish list were left out of the graph on purpose:
@@ -65,6 +68,18 @@ Two things from the original wish list were left out of the graph on purpose:
 
 Each profile's chunks carry their own label, for example `Chunk_b48a7c9b7731`, with their own vector and full-text
 indexes. Comparing two strategies therefore never mixes their passages, and filters run inside the search.
+
+## Messages, agents and grounding
+
+Every chat message is first sorted by rules: small talk, a request to change the last answer, a question, or something unclear.
+Only questions reach the documents. Follow-ups are turned into complete questions; if "it" can mean two things, both are tried.
+When the rules cannot resolve a reference, a connected model may rewrite the question, but not add names or numbers.
+
+An agent's system prompt never reaches the step that finds and verifies facts. It is used in a second step that words statements
+which already passed their checks, and that wording is checked again: same numbers, same sources, no new names, no
+contradiction. If it fails, the plain answer is shown and the account says so. That is why no prompt can switch grounding off.
+
+If a statement of the model fails its check but the built-in reader knows the sentence that answers the question, that sentence is quoted.
 
 ## The orchestrator
 

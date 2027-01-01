@@ -68,7 +68,7 @@ def weakness(r, res, retry=False):
 def unrelated(r):
     """Nothing found is even about the topic: a wider search would only bring worse passages."""
     s = r.sufficiency
-    return s["top_rerank"] < -8 and s["coverage"] < 0.5 and s["reader_margin"] < -8
+    return s["top_rerank"] < -8 and s["reader_margin"] < -8
 
 
 class Orchestrator:

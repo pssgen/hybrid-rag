@@ -13,7 +13,7 @@ from .observability import current, log, span, trace
 from .settings import AppSettings, RetrievalConfig, get_settings
 
 _pool = ThreadPoolExecutor(12, thread_name_prefix="search")
-NO_EVIDENCE = "The available documents do not provide sufficient evidence to answer this question."
+NO_EVIDENCE = "I could not find sufficient evidence for this in your documents."
 # Logistic weights over [retrieval, reader, coverage, verified share, table]. Replaced by calibration on an evaluation set.
 DEFAULT_CAL = {"bias": -3.2, "w": [1.2, 2.2, 1.6, 2.0, 1.6], "source": "default"}
 
@@ -258,9 +258,32 @@ def _table_claims(r):
         return res, [claim]
 
 
+def _quoted(r, rejected):
+    """(short answer, claims) as source sentences, found by the reader without a language model."""
+    cfg, q, claims, short = r.cfg, r.answer_q, [], ""
+    pieces = []
+    if qy.is_open(q) and r.sufficiency["coverage"] >= 0.3:
+        claims = gen.explain(q, r.ctx)
+    for part in [] if qy.is_open(q) else r.parts or [q]:
+        sp = gen.read_spans(part, r.ctx, cfg.top_k) if r.parts else r.spans
+        a, cl = gen.extractive(part, r.ctx, sp)
+        if a:
+            pieces.append(a)
+            claims += [c for c in cl if c["quote"] not in {x["quote"] for x in claims}]
+    short = "; ".join(dict.fromkeys(pieces))
+    if r.parts and len(pieces) < len(r.parts) and pieces:
+        rejected.append({"text": "Part of the question could not be answered.", "status": "unsupported", "reason": "no evidence for that part", "checks": {}, "source": 0, "quote": "", "entailment": 0, "contradiction": 0})
+    for hop in reversed(r.hops) if short else []:  # show the link of the chain as evidence too
+        src = next((i for i, h in enumerate(r.ctx, 1) if h["id"] == hop["chunk"]), None)
+        s = gen.quote_in(hop["sentence"] or "", r.ctx[src - 1]["text"]) if src else None
+        if s and s not in {c["quote"] for c in claims}:
+            claims.insert(0, {"text": s, "source": src, "quote": s, "span": hop["answer"]})
+    return short, claims
+
+
 def answer_question(r: Retrieval, provider):
     """-> the answer payload. Only verified claims are ever shown as the answer."""
-    cfg, st, q = r.cfg, r.st, r.answer_q
+    st, q = r.st, r.answer_q
     table, claims, short, rejected, method, error = None, [], "", [], provider, None
     missing = r.sufficiency["missing_identifiers"]
     if r.ctx and not missing:
@@ -268,27 +291,17 @@ def answer_question(r: Retrieval, provider):
         if table:
             short, method = table["answer"], "table"
         elif provider == "extractive":
-            pieces = []
-            if qy.is_open(q) and r.sufficiency["coverage"] >= 0.3:
-                claims = gen.explain(q, r.ctx)
-            for part in [] if qy.is_open(q) else r.parts or [q]:
-                sp = gen.read_spans(part, r.ctx, cfg.top_k) if r.parts else r.spans
-                a, cl = gen.extractive(part, r.ctx, sp)
-                if a:
-                    pieces.append(a)
-                    claims += [c for c in cl if c["quote"] not in {x["quote"] for x in claims}]
-            short = "; ".join(dict.fromkeys(pieces))
-            if r.parts and len(pieces) < len(r.parts) and pieces:
-                rejected.append({"text": "Part of the question could not be answered.", "status": "unsupported", "reason": "no evidence for that part", "checks": {}, "source": 0, "quote": "", "entailment": 0, "contradiction": 0})
-            for hop in reversed(r.hops) if short else []:  # show the link of the chain as evidence too
-                src = next((i for i, h in enumerate(r.ctx, 1) if h["id"] == hop["chunk"]), None)
-                s = gen.quote_in(hop["sentence"] or "", r.ctx[src - 1]["text"]) if src else None
-                if s and s not in {c["quote"] for c in claims}:
-                    claims.insert(0, {"text": s, "source": src, "quote": s, "span": hop["answer"]})
+            short, claims = _quoted(r, rejected)
         else:
             claims = gen.llm_answer(st, r.q, r.ctx)
         if not table and claims:
             claims = ver.verify(claims, r.ctx, r.q, st.verify_entailment)
+        sure = r.spans[0] if r.spans and r.spans[0]["margin"] > 4 and not qy.is_open(q) else None
+        told = " ".join(c["text"] for c in claims if c["status"] == "verified").lower()
+        if provider == "model" and not table and sure and any(c["status"] != "verified" for c in claims) and sure["answer"].lower() not in told:
+            # the model's statement failed its check, but the sentence that answers the question is known: quote it instead
+            extra = [c for c in ver.verify(_quoted(r, [])[1], r.ctx, r.q, st.verify_entailment) if c["status"] == "verified" and c["text"] not in told]
+            claims += [{**c, "method": "quote"} for c in extra if sure["answer"].lower() in c["text"].lower()]
     rejected += [c for c in claims if c["status"] != "verified"]
     good = [c for c in claims if c["status"] == "verified"]
     conflicts = [{"claim": table["sentence"], "claim_source": table["document"], "other": table["rival"]["sentence"], "title": table["rival"]["document"], "heading": table["rival"]["title"], "page": None,

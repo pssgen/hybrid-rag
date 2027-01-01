@@ -147,7 +147,7 @@ def test_model_answers_are_verified(client, doc, model):
 def test_fabricating_model_is_caught_and_reported(client, doc, model):
     model({"answerable": True, "claims": [{"text": f"The {TAG} probe was calibrated by NASA.", "source": 1, "quote": "calibrated by NASA"}, {"text": "It costs 999 euros.", "source": 7, "quote": "999"}]})
     a = ask(client, f"Who calibrated the {TAG} probe?")["answer"]
-    assert not a["answerable"] and "NASA" not in a["answer"] and len(a["rejected"]) == 2
+    assert "NASA" not in a["answer"] and "999" not in a["answer"] and len(a["rejected"]) == 2 and "Zephyrine" in a["answer"]  # the real sentence is quoted instead
     assert any("NASA" in x for x in a["account"]["unconfirmed"]) and any("2 withheld" in x["text"] for x in a["account"]["steps"])
 
 

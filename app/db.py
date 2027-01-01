@@ -27,7 +27,7 @@ def write_tx(fn):
 
 UNIQUE = [("Document", "id"), ("File", "sha"), ("Page", "id"), ("Section", "id"), ("Table", "id"), ("Image", "id"),
           ("Chunk", "id"), ("Entity", "key"), ("Profile", "id"), ("Job", "id"), ("Trace", "id"), ("Question", "id"),
-          ("RetrievalRun", "id"), ("Claim", "id"), ("Dataset", "id"), ("Case", "id"), ("EvalRun", "id"), ("Settings", "id")]
+          ("RetrievalRun", "id"), ("Claim", "id"), ("Dataset", "id"), ("Case", "id"), ("EvalRun", "id"), ("Settings", "id"), ("Agent", "id"), ("Chat", "id")]
 RANGE = [("Document", "collection"), ("Chunk", "doc"), ("Trace", "started"), ("Job", "status")]
 
 
