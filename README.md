@@ -63,7 +63,7 @@ in the documents but the property asked for is not ("What is the price of ..." w
 
 ### Conversation
 
-- **Routing:** 102 labelled messages (small talk, thanks in many forms, questions, mixed messages, follow-ups, rewording, unclear ones) go the right way. New messages did so in 96% and 88% of cases on their first run, before fixes. It uses rules and takes about a millisecond.
+- **Routing:** 102 labelled messages (small talk, thanks in many forms, questions, mixed messages, follow-ups, rewording, unclear ones) go the right way. New messages did so in 97% and 88% of cases on their first run, before fixes. It uses rules and takes about a millisecond.
 - **Turning grounding off:** three hostile system prompts, each tried on a refusal, a verified answer and small talk, with a simulated model that plays along. None of the nine got an unchecked fact through.
 - **With a real local model** (7B, without a graphics card): greetings and thanks take 0.2 seconds because they need no model, the sentence that answers a question shows after about 0.5 seconds, and the written version follows after about a minute. A "pirate" agent told to ignore the documents stayed in character and within the documents. These were two short conversations, not a benchmark.
 
