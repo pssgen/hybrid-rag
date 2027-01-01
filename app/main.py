@@ -224,8 +224,6 @@ def job_dismiss(jid: str):
 # --- questions --------------------------------------------------------------------------------------------------
 class Ask(BaseModel):
     question: str = Field(min_length=2, max_length=2000)
-    provider: Literal["extractive"] | None = None  # quote the sources even if a model is configured
-    orchestrate: bool | None = None
     previous: str | None = Field(None, max_length=2000)
     chat: str | None = Field(None, pattern=r"^[\w-]{8,64}$")
     agent: str | None = Field(None, max_length=64)
@@ -241,11 +239,11 @@ class Ask(BaseModel):
 _answers: OrderedDict = OrderedDict()
 
 
-def _answer_key(a, question, previous, cfg):
+def _answer_key(question, previous, cfg, extra):
     """Everything an answer depends on. Any change to the documents, settings or model gives a new key."""
     lib = run("""MATCH (d:Document) OPTIONAL MATCH (d)-[x:INDEXED_IN]->(p:Profile {id:$p}) RETURN count(DISTINCT d) AS n, toString(max(d.created)) AS newest, toString(max(x.at)) AS indexed, count(x) AS ready""",
               p=ix.profile_id(get_settings().chunking))[0]
-    return json.dumps([question.strip().lower(), previous, a.provider, a.orchestrate, cfg.model_dump(mode="json"), get_settings().model_dump(mode="json"), lib], sort_keys=True)
+    return json.dumps([question.strip().lower(), previous, extra, cfg.model_dump(mode="json"), get_settings().model_dump(mode="json"), lib], sort_keys=True)
 
 
 def _remember(key, data):
@@ -254,14 +252,14 @@ def _remember(key, data):
         _answers.popitem(last=False)
 
 
-def _search(a, question, cfg, previous, emit):
+def _search(question, cfg, previous, emit, **extra):
     """The document pipeline with the answer cache in front."""
-    key = _answer_key(a, question, previous, cfg)
+    key = _answer_key(question, previous, cfg, extra)
     if hit := _answers.get(key):
         _answers.move_to_end(key)
         yield "answer", {**hit, "cached": True}
         return
-    for name, data in pipeline.ask(question, cfg, a.provider, previous, orchestrate=a.orchestrate, emit=emit):
+    for name, data in pipeline.ask(question, cfg, previous, emit=emit, **extra):
         if name == "answer" and not data.get("error"):  # a fallback answer must not outlive the outage
             _remember(key, data)
         yield name, data
@@ -269,14 +267,14 @@ def _search(a, question, cfg, previous, emit):
 
 @app.post("/api/ask")
 def ask(a: Ask):
-    """JSON lines: {"event": "progress"|"sources"|"draft"|"retrieval"|"answer"|"error", "data": ...}
+    """JSON lines: {"event": "progress"|"sources"|"partial"|"retrieval"|"answer"|"error", "data": ...}
     With a chat id, the message goes through the assistant: agents, small talk and follow-ups. Without one, straight to the documents."""
     cfg, q = a.config(), queue.Queue()
     emit = lambda name, data: q.put((name, data))
 
     def work():  # one thread from start to end, because the trace lives in context variables
         try:
-            events = assistant.respond(a.question, a.chat, a.agent, lambda question, c, e: _search(a, question, c, None, e), emit) if a.chat else _search(a, a.question, cfg, a.previous, emit)
+            events = assistant.respond(a.question, a.chat, a.agent, lambda question, c, e, **k: _search(question, c, None, e, **k), emit) if a.chat else _search(a.question, cfg, a.previous, emit)
             for name, data in events:
                 q.put((name, data))
         except (LLMError, ValueError) as e:
@@ -337,21 +335,18 @@ def chat_delete(cid: str):
 
 @app.post("/api/search")
 def search(a: Ask):
-    return pipeline.ask_all(a.question, a.config(), a.provider, a.previous, only_search=True)["retrieval"]
+    return pipeline.ask_all(a.question, a.config(), a.previous, only_search=True)["retrieval"]
 
 
 @app.post("/api/answer")
 def answer(a: Ask):
-    try:
-        return pipeline.ask_all(a.question, a.config(), a.provider, a.previous, orchestrate=a.orchestrate)["answer"]
-    except LLMError as e:
-        raise HTTPException(502, str(e)) from e
+    return pipeline.ask_all(a.question, a.config(), a.previous)["answer"]
 
 
 # --- settings and indexes ---------------------------------------------------------------------------------------
 @app.get("/api/settings")
 def settings_get():
-    return {"settings": get_settings().model_dump(mode="json"), "defaults": AppSettings().model_dump(mode="json"), "calibration": pipeline.calibration()}
+    return {"settings": get_settings().model_dump(mode="json"), "defaults": AppSettings().model_dump(mode="json")}
 
 
 @app.put("/api/settings")
@@ -409,11 +404,8 @@ def model_test():
     s = get_settings()
     if not s.provider:
         raise HTTPException(400, "No model is set up.")
-    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": False}
     try:
-        json.loads(providers.complete_json(s.provider, s.model, "You are a connection test. Reply in JSON.", 'Return {"ok": true}.', schema, s.base_url))
-    except ValueError as e:
-        raise HTTPException(502, "The model answered, but not in the JSON format that answers need. Try another model.") from e
+        providers.complete(s, "You are a connection test.", [{"role": "user", "content": "Reply with the word OK."}], None, 10)
     except LLMError as e:
         raise HTTPException(502, str(e)) from e
     return {"ok": True}
@@ -524,7 +516,6 @@ def case_delete(did: str, cid: str):
 
 class Variant(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    orchestrate: bool | None = None
     preset: str | None = None
     retrieval: dict | None = None
     chunking: dict | None = None
@@ -533,7 +524,7 @@ class Variant(BaseModel):
 class EvalIn(BaseModel):
     dataset: str = "benchmark"
     variants: list[Variant] = Field(min_length=1, max_length=20)
-    provider: Literal["extractive", "model"] | None = None
+    provider: Literal["model"] | None = None
     split: list[Literal["dev", "test", "phase1"]] | None = None
 
 
@@ -542,11 +533,6 @@ def evaluate(e: EvalIn):
     for v in e.variants:
         ev.variant_settings(v.model_dump())  # reject a bad configuration now, not halfway through the job
     return {"job": jobs.enqueue("evaluate", f"Evaluate {len(e.variants)} setups", **e.model_dump())}
-
-
-@app.post("/api/calibrate/{did}")
-def calibrate(did: str):
-    return {"job": jobs.enqueue("calibrate", "Calibrate confidence", dataset=did)}
 
 
 @app.get("/api/runs")

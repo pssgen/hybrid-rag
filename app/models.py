@@ -1,4 +1,4 @@
-"""Local ONNX models: embeddings, cross-encoder, NLI (entailment) and extractive QA. Loaded on first use."""
+"""Local ONNX models: embeddings, cross-encoder, and a small reader that finds the link in multi-step questions. Loaded on first use."""
 import os
 import threading
 from functools import lru_cache
@@ -9,8 +9,7 @@ from .settings import EMBED_MODELS, ROOT
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 CACHE = str(ROOT / "models")
-NLI_REPO, NLI_FILE = "cross-encoder/nli-deberta-v3-small", "onnx/model_quint8_avx2.onnx"
-QA_REPO, QA_FILE, QA_PRECISE = "onnx-community/tinyroberta-squad2-ONNX", "onnx/model_int8.onnx", "onnx/model_fp16.onnx"
+QA_REPO, QA_FILE = "onnx-community/tinyroberta-squad2-ONNX", "onnx/model_int8.onnx"
 # 8-bit versions of the rerankers: about 2.5 times faster with the same ranking quality on the benchmark
 RERANK_ONNX = {"Xenova/ms-marco-MiniLM-L-6-v2": ("Xenova/ms-marco-MiniLM-L-6-v2", "onnx/model_quantized.onnx"), "Xenova/ms-marco-MiniLM-L-12-v2": ("Xenova/ms-marco-MiniLM-L-12-v2", "onnx/model_quantized.onnx"),
                "BAAI/bge-reranker-base": ("Xenova/bge-reranker-base", "onnx/model_quantized.onnx")}
@@ -67,7 +66,7 @@ def _onnx(repo, file):
     opts.add_session_config_entry("session.intra_op.allow_spinning", "0")  # idle threads must not burn CPU that others need
     tok = Tokenizer.from_file(_hub(repo, "tokenizer.json"))
     # set once here: changing it per call is not safe when several threads share the tokenizer
-    tok.enable_truncation(512, strategy="only_first" if repo == NLI_REPO else "only_second")
+    tok.enable_truncation(512, strategy="only_second")
     return ort.InferenceSession(_hub(repo, file), opts, providers=["CPUExecutionProvider"]), tok
 
 
@@ -156,36 +155,13 @@ def _run(sess, encs, pad_id):
         return sess.run(None, {k: v for k, v in feeds.items() if k in names})
 
 
-def _softmax(x):
-    e = np.exp(x - x.max(-1, keepdims=True))
-    return e / e.sum(-1, keepdims=True)
+def qa(question, texts, max_answer=40):
+    return [dict(a) for a in _remember("qa", [(question, t) for t in texts], lambda idx: _qa(question, [texts[i] for i in idx], max_answer))]
 
 
-def nli(pairs):
-    """[(premise, hypothesis)] -> [{contradiction, entailment, neutral}] probabilities."""
-    if not pairs:
-        return []
-    order = sorted(range(len(pairs)), key=lambda i: len(pairs[i][0]) + len(pairs[i][1]))
-    return [r for _, r in sorted(zip(order, _nli([pairs[i] for i in order])), key=lambda x: x[0])]
-
-
-def _nli(pairs):
-    sess, tok = _get(_onnx, NLI_REPO, NLI_FILE)
-    out = []
-    for i in range(0, len(pairs), 4):
-        batch = [tok.encode(p, h) for p, h in pairs[i:i + 4]]
-        probs = _softmax(_run(sess, batch, 0)[0].astype(np.float32))
-        out += [{"contradiction": float(a), "entailment": float(b), "neutral": float(c)} for a, b, c in probs]
-    return out
-
-
-def qa(question, texts, max_answer=40, precise=False):
-    return [dict(a) for a in _remember("qa", [(precise, question, t) for t in texts], lambda idx: _qa(question, [texts[i] for i in idx], max_answer, QA_PRECISE if precise else QA_FILE))]
-
-
-def _qa(question, texts, max_answer, file):
+def _qa(question, texts, max_answer):
     """Best answer span per text. `margin` > 0 means the model prefers the span over 'no answer' (SQuAD 2)."""
-    sess, tok = _get(_onnx, QA_REPO, file)
+    sess, tok = _get(_onnx, QA_REPO, QA_FILE)
     out = []
     for i in range(0, len(texts), 3):
         encs = [tok.encode(question, t) for t in texts[i:i + 3]]
@@ -223,8 +199,6 @@ def warm_up():
         embed_query("warm up", st.chunking.embed_model)
         rerank_scores("warm up", ["warm up"], st.retrieval.rerank_model)
         qa("warm up?", ["warm up"])
-        qa("warm up?", ["warm up"], precise=True)
-        nli([("warm up", "warm up")])
         log("models_ready", "models")
     except Exception:  # the first question loads them instead and reports any problem
         log("warm_up_failed", "models", "WARNING", exc=True)

@@ -91,13 +91,11 @@ class RetrievalConfig(Strict):
     rerank_pool: int = Field(16, ge=1, le=100)
     decompose: bool = True
     multi_hop: bool = True
-    adaptive: bool = True
-    llm_rewrite: bool = False
     dedup: float = Field(0.85, ge=0.3, le=1.0, description="Drop a passage this similar (word overlap) to a better one")
     mmr: float = Field(0.0, ge=0, le=1, description="0 ranks by relevance only, higher favours diversity")
-    tables_first: bool = Field(False, description="Also search tables on their own, so that they are not crowded out by text")
     top_k: int = Field(6, ge=1, le=50)
-    context_tokens: int = Field(1100, ge=100, le=12000)
+    context_local: int = Field(600, ge=100, le=12000, description="Tokens a model on this computer gets to read. More is slower: a laptop processor reads about 20 to 40 a second")
+    context_online: int = Field(3000, ge=100, le=30000, description="Tokens an online model gets to read")
     filters: Filters = Filters()
 
     @model_validator(mode="after")
@@ -112,16 +110,13 @@ class RetrievalConfig(Strict):
 class AppSettings(Strict):
     chunking: ChunkConfig = ChunkConfig()
     retrieval: RetrievalConfig = RetrievalConfig()
-    orchestrate: bool = Field(True, description="Choose the search strategy for each question automatically")
-    provider: str = Field("", description="Model provider; empty means quoting the sources without a language model")
+    provider: str = Field("", description="Model provider; empty means showing the best passages without a written answer")
     model: str = Field("", max_length=200)
     base_url: str = Field("", max_length=300, description="Only for custom OpenAI-compatible endpoints")
     ollama_url: str = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
     vision_model: str = Field(os.getenv("VISION_MODEL", ""), description="Ollama vision model for image descriptions; empty turns them off")
     ocr: Literal["auto", "always", "off"] = "auto"
     ocr_dpi: int = Field(200, ge=100, le=400)
-    min_confidence: float = Field(0.35, ge=0, le=1, description="Answers below this are withheld")
-    verify_entailment: float = Field(0.5, ge=0.1, le=0.99)
 
     @model_validator(mode="after")
     def _check(self):
@@ -138,6 +133,15 @@ class AppSettings(Strict):
         return self
 
 
+def _known(model, data):
+    """Settings saved by an older version keep everything that still exists."""
+    out = {}
+    for k, v in data.items():
+        if f := model.model_fields.get(k):
+            out[k] = _known(f.annotation, v) if isinstance(v, dict) and isinstance(f.annotation, type) and issubclass(f.annotation, BaseModel) else v
+    return out
+
+
 _cache: AppSettings | None = None
 
 
@@ -147,8 +151,8 @@ def get_settings() -> AppSettings:
         from .db import run
         row = run("MATCH (s:Settings {id:'app'}) RETURN s.json AS j")
         try:
-            _cache = AppSettings.model_validate_json(row[0]["j"]) if row else AppSettings()
-        except ValueError:  # written by an older version
+            _cache = AppSettings(**_known(AppSettings, json.loads(row[0]["j"]))) if row else AppSettings()
+        except ValueError:
             _cache = AppSettings()
     return _cache
 

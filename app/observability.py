@@ -36,8 +36,8 @@ _tracer = _provider.get_tracer("hybrid-rag")
 
 
 # What the person waiting sees while a stage runs
-STAGES = {"understand_query": "Searching the documents", "rerank": "Comparing the passages with the question", "hop": "Finding the fact in between", "read_answer": "Reading the best passages",
-          "table_reasoning": "Checking the tables", "llm_generate": "Writing the answer", "verify_claims": "Checking the answer against the sources", "find_conflicts": "Looking for contradictions"}
+STAGES = {"understand_query": "Searching the documents", "rerank": "Comparing the passages with the question", "hop": "Finding the fact in between", "llm_generate": "Reading the passages",
+          "check_quotes": "Checking the quotes"}
 
 
 def redact(d):
@@ -91,7 +91,7 @@ class Trace:
         self.kind, self.title = kind, title
         self.id, self.started = uuid.uuid4().hex, datetime.now(timezone.utc).isoformat()
         self.spans, self.detail, self.memo = [], {}, {}
-        self.emit = None  # (event, data) callback for the person waiting: progress, sources, draft
+        self.emit = None  # (event, data) callback for the person waiting: progress, sources, partial
 
 
 @contextmanager

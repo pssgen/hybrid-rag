@@ -133,51 +133,62 @@ def list_models(provider, base_url="", key=None):
     return sorted(i for i in ids if not skip.search(i))
 
 
-def complete_json(provider, model, system, user, schema, base_url=""):
-    """One answer as JSON text."""
-    name = PROVIDERS[provider]["name"]
-    with span("llm_generate", "llm", provider=provider, model=model) as s:
-        text, usage = (_anthropic if provider == "anthropic" else _openai)(provider, name, model, system, user, schema, base_url)
+def is_local(provider, base_url=""):
+    return bool(PROVIDERS[provider].get("local")) or provider == "custom" and urlsplit(base_url).hostname in ("localhost", "127.0.0.1", "::1", "host.docker.internal")
+
+
+def complete(st, system, messages, on_text=None, max_tokens=None):
+    """One reply as text. on_text(text so far) is called while it is being written."""
+    name = PROVIDERS[st.provider]["name"]
+    with span("llm_generate", "llm", provider=st.provider, model=st.model) as s:
+        text, usage = (_anthropic if st.provider == "anthropic" else _openai)(st, name, system, messages, on_text or (lambda _: None), max_tokens)
         s.set(input_tokens=usage[0], output_tokens=usage[1])
-    if m := re.search(r"```(?:json)?\s*(.+?)```", text, re.S):  # some models wrap JSON in a code block
-        text = m.group(1)
-    a, b = text.find("{"), text.rfind("}")
-    if a < 0 or b < a:
-        raise LLMError(f"{name} did not return a usable answer. Try another model.")
-    return text[a:b + 1]
+    if not text.strip():
+        raise LLMError(f"{name} returned an empty answer. Try another model.")
+    return text.strip()
 
 
-def _openai(provider, name, model, system, user, schema, base_url):
-    url, headers = _base(provider, base_url) + "/chat/completions", _headers(provider, base_url)
-    hint = "\nReturn only a JSON object that matches this schema:\n" + json.dumps(schema)
-    formats = [({"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}, ""), ({"type": "json_object"}, hint), (None, hint)]
-    for i, (fmt, extra) in enumerate(formats):  # not every endpoint knows every format; a 400 means try the simpler one
-        body = {"model": model, "messages": [{"role": "system", "content": system + extra}, {"role": "user", "content": user}]}
-        if fmt:
-            body["response_format"] = fmt
+def _openai(st, name, system, messages, on_text, max_tokens):
+    url, headers, local = _base(st.provider, st.base_url) + "/chat/completions", _headers(st.provider, st.base_url), is_local(st.provider, st.base_url)
+    body = {"model": st.model, "messages": [{"role": "system", "content": system}, *messages], "stream": True}
+    # the same question should give the same answer, and a small model must not ramble; some hosted models refuse these settings
+    extra = {"temperature": 0, "max_tokens": max_tokens or 220, "stream_options": {"include_usage": True}} if local else {"stream_options": {"include_usage": True}}
+    for more in (extra, {}):
         try:
-            r = httpx.post(url, headers=headers, json=body, timeout=httpx.Timeout(600 if PROVIDERS[provider].get("local") else 120, connect=8))
-            if r.status_code in (400, 422) and i < len(formats) - 1:
-                continue
-            r.raise_for_status()
-            j = r.json()
-            u = j.get("usage") or {}
-            return j["choices"][0]["message"]["content"] or "", (u.get("prompt_tokens"), u.get("completion_tokens"))
+            with httpx.stream("POST", url, headers=headers, json={**body, **more}, timeout=httpx.Timeout(600 if local else 120, connect=8)) as r:
+                if r.status_code in (400, 422) and more:
+                    continue
+                r.raise_for_status()
+                text, usage = "", {}
+                for line in r.iter_lines():
+                    if not line.startswith("data:") or line[5:].strip() == "[DONE]":
+                        continue
+                    j = json.loads(line[5:])
+                    if j.get("error"):
+                        raise LLMError(f"{name} stopped with an error.")
+                    usage = j.get("usage") or usage
+                    if part := ((j.get("choices") or [{}])[0].get("delta") or {}).get("content"):
+                        text += part
+                        on_text(text)
+                return text, (usage.get("prompt_tokens"), usage.get("completion_tokens"))
         except httpx.HTTPError as e:
             raise LLMError(_explain(name, e)) from e
-        except (ValueError, KeyError, IndexError, TypeError) as e:
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
             raise LLMError(f"{name} returned an answer in an unknown format.") from e
 
 
-def _anthropic(provider, name, model, system, user, schema, base_url):
+def _anthropic(st, name, system, messages, on_text, max_tokens):
     import anthropic
-    key = get_key(provider)
+    key = get_key("anthropic")
     if not key:
         raise LLMError("Add an API key for Anthropic in Model settings.")
     try:
-        r = anthropic.Anthropic(api_key=key, timeout=120).messages.create(
-            model=model, max_tokens=16000, system=system, messages=[{"role": "user", "content": user}],
-            output_config={"format": {"type": "json_schema", "schema": schema}})
+        with anthropic.Anthropic(api_key=key, timeout=120).messages.stream(model=st.model, max_tokens=16000, system=system, messages=messages) as r:
+            text = ""
+            for part in r.text_stream:
+                text += part
+                on_text(text)
+            end = r.get_final_message()
     except anthropic.AuthenticationError as e:
         raise LLMError("Anthropic rejected the API key.") from e
     except anthropic.RateLimitError as e:
@@ -188,6 +199,6 @@ def _anthropic(provider, name, model, system, user, schema, base_url):
         raise LLMError(f"Anthropic answered with error {e.status_code}.") from e
     except anthropic.AnthropicError as e:
         raise LLMError("Anthropic is not reachable.") from e
-    if r.stop_reason != "end_turn":
-        raise LLMError(f"Anthropic stopped without a full answer ({r.stop_reason}).")
-    return "".join(b.text for b in r.content if b.type == "text"), (r.usage.input_tokens, r.usage.output_tokens)
+    if end.stop_reason != "end_turn":
+        raise LLMError(f"Anthropic stopped without a full answer ({end.stop_reason}).")
+    return text, (end.usage.input_tokens, end.usage.output_tokens)

@@ -1,6 +1,7 @@
-"""Evaluation datasets, experiments and confidence calibration. Every number comes from running the real pipeline.
+"""Evaluation datasets and experiments. Every number comes from running the real pipeline.
 
-CLI: python -m app.evaluate [--split test] [--provider extractive] [--methods all|final] [--json out.json]"""
+CLI: python -m app.evaluate [--split test] [--answers] [--variants Hybrid Default] [--json out.json]
+--answers also lets the connected model answer each question."""
 import argparse
 import json
 import math
@@ -9,21 +10,18 @@ import statistics
 import sys
 import time
 
-import numpy as np
-
-from . import indexing as ix, jobs, orchestrator, pipeline
+from . import indexing as ix, jobs, pipeline
 from .db import init_schema, run
-from .models import cosine_matrix, embed
 from .settings import ROOT, AppSettings, ChunkConfig, Filters, RetrievalConfig, get_settings
 
 K = 5
 BENCH = ROOT / "sample" / "benchmark"
-_plain = dict(dedup=1.0, decompose=False, multi_hop=False, adaptive=False)
+_plain = dict(dedup=1.0, decompose=False, multi_hop=False)
 PRESETS = {
     "Vector only": dict(methods=["vector"], reranker="none", **_plain), "BM25 only": dict(methods=["bm25"], reranker="none", **_plain),
     "Graph only": dict(methods=["graph"], reranker="none", **_plain), "Hybrid": dict(methods=["vector", "bm25", "graph"], reranker="none", **_plain),
     "Hybrid + cross-encoder": dict(methods=["vector", "bm25", "graph"], reranker="cross-encoder", **_plain),
-    "Hybrid + blended rerank": dict(reranker="blend", **_plain), "Fixed default": {}, "Orchestrator": {}}
+    "Hybrid + blended rerank": dict(reranker="blend", **_plain), "Default": {}}
 
 
 # --- datasets ---------------------------------------------------------------------------------------------------
@@ -94,14 +92,13 @@ def context_metrics(ctx, evidence):
     return {"context_precision": sum(prec) / len(prec) if prec else 0.0, "context_recall": sum(any(has(h, e) for h in ctx) for e in evidence) / len(evidence), "context_tokens": sum(h["tokens"] for h in ctx)}
 
 
-def correct(answer, claims, expected):
-    """The expected value must appear as a whole token sequence in the answer or its claims."""
+def correct(answer, expected):
+    """The expected value must appear as a whole token sequence in the answer."""
     if not expected:
         return None
     t = lambda s: " " + " ".join(re.findall(r"[\w.%]+", re.sub(r"(?<=\d),(?=\d{3})", "", str(s).lower()))).replace(". ", " ").rstrip(".") + " "
     want = t(expected).strip()
-    text = t(answer) + t(" ".join(c["text"] for c in claims))
-    return f" {want} " in text or (not want[0].isdigit() and want in text)
+    return f" {want} " in t(answer) or (not want[0].isdigit() and want in t(answer))
 
 
 def mean(xs):
@@ -109,62 +106,46 @@ def mean(xs):
     return round(sum(xs) / len(xs), 4) if xs else None
 
 
-def run_case(c, st, cfg, provider, orchestrate=False):
-    """provider None measures retrieval only."""
-    t0, row = time.perf_counter(), {"id": c["id"], "q": c["q"], "type": c["type"], "split": c["split"], "expected": c["answer"]}
+def run_case(c, st, cfg, answers):
+    """answers False measures retrieval only."""
     from .observability import trace
+    t0, row = time.perf_counter(), {"id": c["id"], "q": c["q"], "type": c["type"], "split": c["split"], "expected": c["answer"]}
     with trace("evaluation_question", c["q"]) as t:
-        if orchestrate:
-            o = orchestrator.Orchestrator(c["q"], st, cfg, provider or "extractive")
-            for _ in o.steps():
-                pass
-            r, done = o.best
-            row |= {"strategy": t.detail["plan"]["strategy"], "attempts": len(t.detail["attempts"])}
-        else:
-            r, done = pipeline.Retrieval(c["q"], st, cfg).execute(), None
-        row["retrieval_ms"] = round((time.perf_counter() - t0) * 1000)
-        row["trace_id"] = t.id
+        r = pipeline.Retrieval(c["q"], st, cfg).execute()
+        row |= {"retrieval_ms": round((time.perf_counter() - t0) * 1000), "trace_id": t.id}
         if c["evidence"]:
             row |= rank_metrics(r.pool, c["evidence"]) | context_metrics(r.ctx, c["evidence"])
-        if provider:
-            a = done or pipeline.answer_question(r, provider)
+        if answers:
+            a = pipeline.answer_question(r)
+            if a["error"]:
+                raise RuntimeError(a["error"])
             pipeline.finish(t, r, a)
-            drafted = [x for x in a["claims"] + a["rejected"] if x.get("source")]
-            ok = correct(a["draft"], drafted, c["answer"]) if c["evidence"] else False
-            row |= {"answered": a["answerable"], "answer": a["answer"][:300], "reason": a["reason"], "confidence": a["confidence"], "features": a["features"], "drafted": bool(drafted), "draft_correct": bool(ok),
-                    "correct": bool(a["answerable"] and ok) if c["evidence"] else None, "abstained_right": a["answerable"] == bool(c["evidence"]), "answer_ms": round((time.perf_counter() - t0) * 1000) - row["retrieval_ms"],
-                    "draft_faithfulness": mean(x["status"] == "verified" for x in drafted) if drafted else None, "conflict_found": bool(a["conflicts"]) if c["conflict"] else None, "false_conflict": bool(a["conflicts"]) if not c["conflict"] and a["answerable"] else None}
-            if a["claims"]:
-                by = {i: h for i, h in enumerate(r.ctx, 1)}
-                row["citation_accuracy"] = mean(any(has(by[x["source"]], e) for e in c["evidence"]) for x in a["claims"])
-                row["relevancy"] = round(float(cosine_matrix(embed([c["q"]]), embed([a["answer"] + " " + a["claims"][-1]["text"]]))[0][0]), 4)
+            ok = bool(a["answerable"] and c["evidence"] and correct(a["answer"], c["answer"]))
+            row |= {"answered": a["answerable"], "answer": a["answer"][:300], "doubts": a["doubts"], "outcome": "right" if ok or not (a["answerable"] or c["evidence"]) else "wrong" if a["answerable"] else "refused",
+                    "answer_ms": round((time.perf_counter() - t0) * 1000) - row["retrieval_ms"]}
     return row
 
 
 def summarize(rows):
     ev = [r for r in rows if "recall" in r]
     out = {m: mean(r[m] for r in ev) for m in ("recall", "precision", "mrr", "ndcg", "map", "complete", "context_precision", "context_recall", "context_tokens")}
-    if any("attempts" in r for r in rows):
-        out["searches_per_question"] = mean(r["attempts"] for r in rows)
     out["retrieval_ms"] = round(statistics.median(r["retrieval_ms"] for r in rows)) if rows else None
-    out["by_type"] = {t: {"n": len(x), "complete": mean(r.get("complete") for r in x), "correct": mean(r.get("correct") for r in x)} for t in sorted({r["type"] for r in rows}) if (x := [r for r in rows if r["type"] == t])}
-    multi = [r for r in ev if r["type"] == "multi-hop"]
-    out["multi_hop_coverage"] = mean(r["recall"] for r in multi)
-    if any("answered" in r for r in rows):
-        no = [r for r in rows if "recall" not in r]
-        given = [r for r in rows if r["answered"]]
-        out |= {"correct": mean(r["correct"] for r in ev), "answer_precision": mean(r["draft_correct"] for r in given), "wrong_answers": sum(not r["draft_correct"] for r in given), "answers_given": len(given),
-                "faithfulness": mean(r["draft_faithfulness"] for r in rows), "citation_accuracy": mean(r.get("citation_accuracy") for r in rows if "recall" in r), "relevancy": mean(r.get("relevancy") for r in rows),
-                "abstention_accuracy": mean(r["abstained_right"] for r in rows), "refused_unanswerable": mean(not r["answered"] for r in no), "wrongly_refused": mean(not r["answered"] for r in ev),
-                "conflicts_found": mean(r["conflict_found"] for r in rows), "false_conflicts": sum(bool(r["false_conflict"]) for r in rows), "answer_ms": round(statistics.median(r["answer_ms"] for r in rows)),
-                "brier": mean((r["confidence"] - r["draft_correct"]) ** 2 for r in rows if r["drafted"])}
+    share = lambda x: mean(r["outcome"] == "right" for r in x) if x and "outcome" in x[0] else None
+    out["by_type"] = {t: {"n": len(x), "complete": mean(r.get("complete") for r in x), "right": share(x)} for t in sorted({r["type"] for r in rows}) if (x := [r for r in rows if r["type"] == t])}
+    out["multi_hop_coverage"] = mean(r["recall"] for r in ev if r["type"] == "multi-hop")
+    if rows and "outcome" in rows[0]:
+        bad = [r for r in rows if r["outcome"] == "wrong"]
+        out |= {k: sum(r["outcome"] == k for r in rows) for k in ("right", "refused", "wrong")}
+        out |= {"wrong_marked": sum(bool(r["doubts"]) for r in bad), "right_marked": sum(bool(r["doubts"]) for r in rows if r["outcome"] == "right" and r["answered"]), "answer_ms": round(statistics.median(r["answer_ms"] for r in rows))}
     return out
 
 
-def evaluate(ds_id, name, st: AppSettings, cfg: RetrievalConfig, provider=None, split=None, experiment=None, progress=None, save=True, orchestrate=False):
+def evaluate(ds_id, name, st: AppSettings, cfg: RetrievalConfig, answers=False, split=None, experiment=None, progress=None):
     ds = run("MATCH (d:Dataset {id:$id}) RETURN d.collection AS c, d.name AS n", id=ds_id)
     if not ds:
         raise ValueError("Unknown dataset")
+    if answers and not st.provider:
+        raise ValueError("Connect a model first. Without one there are no answers to measure.")
     todo = cases(ds_id, split)
     if not todo:
         raise ValueError("The dataset has no questions in this split.")
@@ -173,17 +154,15 @@ def evaluate(ds_id, name, st: AppSettings, cfg: RetrievalConfig, provider=None, 
     missing = [f"{c['q']} ({e['doc']})" for c in todo for e in c["evidence"] if not _doc_has(ds[0]["c"], e)]
     rows = []
     for i, c in enumerate(todo, 1):
-        rows.append(run_case(c, st, cfg, provider, orchestrate))
+        rows.append(run_case(c, st, cfg, answers))
         if progress:
             progress(i, len(todo))
     n = run("MATCH (c:Chunk {profile:$p})<-[:HAS_CHUNK]-(d:Document) WHERE $c IS NULL OR d.collection=$c RETURN count(c) AS n", p=ix.profile_id(st.chunking), c=ds[0]["c"] or None)[0]["n"]
-    res = {"name": name, "dataset": ds_id, "dataset_name": ds[0]["n"], "split": split or ["all"], "questions": len(todo), "chunks": n, "k": K, "provider": provider, "orchestrated": orchestrate, "config": cfg.model_dump(mode="json"),
+    res = {"name": name, "dataset": ds_id, "dataset_name": ds[0]["n"], "split": split or ["all"], "questions": len(todo), "chunks": n, "k": K, "provider": st.model if answers else None, "config": cfg.model_dump(mode="json"),
            "chunking": st.chunking.model_dump(mode="json"), "metrics": summarize(rows), "labels_missing": missing}
-    if save:
-        rid = ix.new_id()
-        run("""MATCH (d:Dataset {id:$ds}) CREATE (e:EvalRun {id:$id, name:$name, experiment:$x, at:datetime(), summary:$s, rows:$r}) CREATE (d)-[:HAS_RUN]->(e)""", ds=ds_id, id=rid, name=name, x=experiment, s=json.dumps(res), r=json.dumps(rows))
-        res["id"] = rid
-    return res, rows
+    rid = ix.new_id()
+    run("""MATCH (d:Dataset {id:$ds}) CREATE (e:EvalRun {id:$id, name:$name, experiment:$x, at:datetime(), summary:$s, rows:$r}) CREATE (d)-[:HAS_RUN]->(e)""", ds=ds_id, id=rid, name=name, x=experiment, s=json.dumps(res), r=json.dumps(rows))
+    return {**res, "id": rid}, rows
 
 
 def _doc_has(collection, ev):
@@ -203,11 +182,6 @@ def variant_settings(v):
     return st.model_copy(update={"chunking": chunk}), cfg
 
 
-def orchestrated(v):
-    """Presets and single-setting variants are fixed setups by definition."""
-    return v["orchestrate"] if v.get("orchestrate") is not None else v.get("preset") == "Orchestrator"
-
-
 @jobs.handler("evaluate")
 def _job(jid, dataset, variants, provider=None, split=None):
     ids = []
@@ -215,52 +189,15 @@ def _job(jid, dataset, variants, provider=None, split=None):
         st, cfg = variant_settings(v)
         step = lambda i, m: jobs.update(jid, stage=f"{v['name']}: question {i} of {m}", progress=(n + i / m) / len(variants))
         jobs.update(jid, stage=f"{v['name']}: preparing the index", progress=n / len(variants))
-        ids.append(evaluate(dataset, v["name"], st, cfg, provider, split, jid, step, orchestrate=orchestrated(v))[0]["id"])
+        ids.append(evaluate(dataset, v["name"], st, cfg, provider == "model", split, jid, step)[0]["id"])
     return {"runs": ids}
-
-
-# --- calibration ------------------------------------------------------------------------------------------------
-def fit(rows, l2=0.05, steps=4000):
-    """Logistic regression on drafted answers: how likely is this draft correct?"""
-    X, y = np.array([r["features"] for r in rows]), np.array([float(r["draft_correct"]) for r in rows])
-    w, b = np.zeros(X.shape[1]), 0.0
-    for _ in range(steps):
-        p = 1 / (1 + np.exp(-(X @ w + b)))
-        w -= 0.5 * (X.T @ (p - y) / len(y) + l2 * w / len(y))
-        b -= 0.5 * float((p - y).mean())
-    return {"bias": round(float(b), 4), "w": [round(float(v), 4) for v in w]}
-
-
-def brier(rows, cal):
-    return mean((pipeline.confidence(r["features"], cal) - r["draft_correct"]) ** 2 for r in rows)
-
-
-def calibrate(ds_id, provider="extractive"):
-    """Fit on every question outside the test split, and keep the result only if it also helps on the test split."""
-    st = get_settings()
-    _, rows = evaluate(ds_id, "Calibration", st, st.retrieval, provider, save=False, orchestrate=st.orchestrate)
-    fit_on, held = [r for r in rows if r["drafted"] and r["split"] != "test"], [r for r in rows if r["drafted"] and r["split"] == "test"]
-    if len(fit_on) < 15 or len({r["draft_correct"] for r in fit_on}) < 2 or len(held) < 5:
-        raise ValueError("Calibration needs at least 15 answered questions outside the test split, with both right and wrong answers, and 5 in it.")
-    cal, old = fit(fit_on), pipeline.calibration()
-    a, b = brier(held, old), brier(held, cal)
-    kept = b < a
-    if kept:
-        run("MERGE (c:Settings {id:'calibration'}) SET c.json=$j, c.updated=datetime()", j=json.dumps({**cal, "source": ds_id, "provider": provider}))
-    return {"fitted_on": len(fit_on), "tested_on": len(held), "brier_before": a, "brier_after": b, "kept": kept}
-
-
-@jobs.handler("calibrate")
-def _calibrate(jid, dataset, provider="extractive"):
-    jobs.update(jid, stage="Running the evaluation set", progress=0.1)
-    return calibrate(dataset, provider)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", nargs="*")
-    ap.add_argument("--provider", default="extractive")
-    ap.add_argument("--variants", nargs="*", default=["Orchestrator"])
+    ap.add_argument("--answers", action="store_true")
+    ap.add_argument("--variants", nargs="*", default=["Default"])
     ap.add_argument("--chunking", help="JSON overrides")
     ap.add_argument("--json")
     o = ap.parse_args()
@@ -274,10 +211,10 @@ if __name__ == "__main__":
     allr = []
     for name in o.variants:
         st, cfg = variant_settings({"name": name, "preset": name, "chunking": json.loads(o.chunking) if o.chunking else None})
-        res, rows = evaluate("benchmark", name, st, cfg, None if o.provider == "none" else o.provider, o.split, orchestrate=name == "Orchestrator")
+        res, rows = evaluate("benchmark", name, st, cfg, o.answers, o.split)
         allr.append((res, rows))
         print(name, json.dumps({k: v for k, v in res["metrics"].items() if k != "by_type"}))
-        print("  by type", {k: (v["complete"], v["correct"], v["n"]) for k, v in res["metrics"]["by_type"].items()}, "labels missing:", res["labels_missing"])
+        print("  by type", {k: (v["complete"], v["right"], v["n"]) for k, v in res["metrics"]["by_type"].items()}, "labels missing:", res["labels_missing"])
     if o.json:
         with open(o.json, "w", encoding="utf-8") as f:
             json.dump(allr, f, ensure_ascii=False)

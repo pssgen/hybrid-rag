@@ -1,0 +1,19 @@
+SKYLARK 4 SURVEY DRONE - QUICK MANUAL
+
+What is in the box
+One drone, two batteries, a charger, four spare propellers and a carrying case. The remote control is sold separately.
+
+Flight
+The Skylark 4 flies for up to 38 minutes on one battery. In wind above 30 km/h this drops to about 25 minutes. Do not fly it in wind above 45 km/h. The top speed is 62 km/h. The maximum height is limited to 120 metres by the software and cannot be changed by the user.
+
+Charging
+An empty battery takes 70 minutes to charge. The charger holds one battery at a time. Never charge a battery that is warmer than 40 degrees. Store batteries at about half charge if you will not use them for more than ten days.
+
+Lights
+Green: ready to fly. Blinking yellow: weak GPS signal, wait before take-off. Solid red: battery below 15 percent, land now. Blinking red: hardware fault, do not fly and contact support.
+
+Care
+Replace the propellers after 200 flight hours or when they show cracks. Clean the camera with a dry cloth only. The drone withstands light rain but must not be used in snow.
+
+Warranty
+The drone has a warranty of 24 months, the batteries of 6 months. Damage from water is not covered. To make a claim, send the serial number and the receipt to support.

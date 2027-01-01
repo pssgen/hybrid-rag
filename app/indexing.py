@@ -204,8 +204,8 @@ def delete_document(doc_id):
     def tx(t):
         t.run("""MATCH (:Document {id:$id})-[:HAS_CHUNK]->(:Chunk)-[:MENTIONS]->(:Entity)-[x:RELATED]-() WITH DISTINCT x WHERE $id IN x.docs
                  SET x.docs=[i IN x.docs WHERE i <> $id] WITH x WHERE size(x.docs)=0 DELETE x""", id=doc_id).consume()
-        # its text also lives in claims, stored traces, evaluation traces and job history
-        t.run("MATCH (:Document {id:$id})-[:HAS_CHUNK]->(:Chunk)<-[:CITES]-(k:Claim) DETACH DELETE k", id=doc_id).consume()
+        # its text also lives in quotes, stored traces, evaluation traces and job history
+        t.run("MATCH (:Document {id:$id})-[:HAS_CHUNK]->(:Chunk)<-[:CITES]-(k:Claim) DETACH DELETE k", id=doc_id).consume()  # written by earlier versions
         t.run("MATCH (:Document {id:$id})-[:HAS_CHUNK]->(:Chunk)<-[:RETRIEVED]-(r:RetrievalRun) SET r.answer='[document deleted]'", id=doc_id).consume()
         t.run("MATCH (t:Trace) WHERE t.detail CONTAINS $id DETACH DELETE t", id=doc_id).consume()
         t.run("MATCH (j:Job {doc:$id}) WHERE j.status IN ['done','failed'] OPTIONAL MATCH (t:Trace {id:j.trace_id}) DETACH DELETE j, t", id=doc_id).consume()
