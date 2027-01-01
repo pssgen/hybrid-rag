@@ -111,41 +111,50 @@ def psg(text, heading="Products", title="Lanterns"):
     return {"kind": "text", "heading": heading, "title": title, "text": text}
 
 
-K = [psg("The Model K7 lantern weighs 2.4 kg and runs for 31 hours. The Model K9 lantern weighs 3.1 kg and runs for 52 hours.")]
+K = [psg("The Model K7 lantern weighs 2.4 kg and runs for 31 hours. The Model K9 lantern weighs 3.1 kg and runs for 52 hours."), psg("The K7 comes with a warranty of 18 months. The K9 has a 36 month warranty.", "Warranty")]
 
 
-@pytest.mark.parametrize("q,answer", [
+def compare(q, passages=None):
+    from app import facts
+    return facts.compare(facts.understand(q), passages or K)
+
+
+@pytest.mark.parametrize("q,start", [
     ("Which lantern runs longer, the K7 or the K9, and by how many hours?", "K9, by 21 hours"), ("Which is heavier, the K7 or the K9?", "K9, by 0.7 kg"), ("Is the K7 lighter than the K9?", "K7, by 0.7 kg"),
-    ("What is the difference in weight between the K7 and the K9?", "0.7 kg (K7: 2.4 kg, K9: 3.1 kg)"), ("How many hours longer does the K9 run than the K7?", "K9, by 21 hours")])
-def test_comparisons_are_calculated(q, answer):
-    from app import compare
-    assert compare.solve(q, K)["answer"] == answer
+    ("What is the difference in weight between the K7 and the K9?", "0.7 kg"), ("How many hours longer does the K9 run than the K7?", "K9, by 21 hours"), ("Which lantern is heavier and by how much?", "K9, by 0.7 kg"),
+    ("Which warranty is shorter?", "K7, by 18 months"), ("Which lantern has the longest warranty?", "K9, by 18 month"), ("Which lantern weighs the least?", "K7, by 0.7 kg")])
+def test_comparisons_are_calculated(q, start):
+    assert compare(q)["answer"].removeprefix("Model ").startswith(start)
 
 
-def test_comparison_says_what_is_missing():
-    from app import compare
-    assert "no price for K7 or K9" in compare.solve("Which is cheaper, the K7 or the K9?", K)["missing"]
-    assert "no weight for K11" in compare.solve("Which is heavier, the K7 or the K11?", K)["missing"]
-    two = K + [psg("The K7 lantern weighs 5 kg.", "Old data")]
-    assert "different weight values (K7: 2.4 kg or 5 kg" in compare.solve("Which is heavier, the K7 or the K9?", two)["missing"]
-    assert compare.solve("What is the weight of the K7?", K) is None
+@pytest.mark.parametrize("q,words", [("Which is cheaper, the K7 or the K9?", "no price for K7 or K9"), ("Which is heavier, the K7 or the K11?", "no weight for K11"), ("Which lantern is taller?", "no height"), ("Which lantern is better?", "cannot tell which property"), ("Which scooter is faster?", "two things")])
+def test_no_winner_without_every_value(q, words):
+    assert words in compare(q)["missing"]
 
 
-def test_comparison_converts_units():
-    from app import compare
-    r = compare.solve("Which lasts longer, the A1 or the B2?", [psg("The A1 battery lasts 90 minutes.", ""), psg("The B2 battery lasts 2 hours.", "")])
-    assert r["answer"] == "B2, by 30 minutes"
+def test_differing_sources():
+    assert "not certain" in compare("Which is heavier, the K7 or the K9?", K + [psg("The K7 lantern weighs 5 kg.", "Old data")])["missing"]
+    assert compare("Which is heavier, the K7 or the K9?", K + [psg("The K7 lantern weighs 2 kg.", "Old data")])["answer"].startswith("K9 (K9: 3.1 kg; K7:")
 
 
-def test_comparison_stands_when_all_sources_agree_on_the_winner():
-    from app import compare
-    r = compare.solve("Which is heavier, the K7 or the K9?", K + [psg("The K7 lantern weighs 2 kg.", "Old data")])
-    assert r["answer"].startswith("K9 (K7: 2.4 kg or 2 kg; K9: 3.1 kg") and len(r["facts"]) >= 2
+def test_units_and_number_words():
+    assert compare("Which lasts longer, the A1 or the B2?", [psg("The A1 lasts 90 minutes."), psg("The B2 lasts 2 hours.")])["answer"].startswith("B2, by 30 minutes")
+    assert compare("Which runs longer, the A1 or the B2?", [psg("The A1 runs for about ten hours per charge."), psg("The B2 runs for six hours.")])["answer"].startswith("A1, by 4 hours")
 
 
-def test_comparison_reads_numbers_written_as_words():
-    from app import compare
-    assert compare.solve("Which runs longer, the A1 or the B2?", [psg("The A1 lasts about ten hours per charge.", ""), psg("B2 runs for six hours.", "")])["answer"] == "A1, by 4 hours"
+@pytest.mark.parametrize("q,prop,unit", [("How tall is the K9 lantern?", "height", None), ("How long is the K9 warranty in years?", "warranty", "year"), ("What does the K7 weigh?", "weight", None), ("What is the payload of the K7?", "payload", None), ("How long will the K7 run on one charge?", "running time", None), ("How much is the K7?", "price", None)])
+def test_question_is_broken_into_thing_property_and_unit(q, prop, unit):
+    from app import facts
+    u = facts.understand(q)
+    assert (u["form"], u["prop"], u["unit"], len(u["things"])) == ("value", prop, unit, 1)
+
+
+def test_facts_belong_to_the_thing_and_property_named():
+    from app import facts
+    get = lambda q: [f["shown"] for f in facts.lookup(facts.understand(q), K)]
+    assert get("How heavy is the K9?") == ["3.1 kg"] and get("How tall is the K9?") == [] and get("What can the K9 carry?") == [] and get("How long does the K7 run?") == ["31 hours"]
+    f = facts.lookup(facts.understand("How long is the K9 warranty in years?"), K)[0]
+    assert facts.convert(f, "year") == "3 years" and facts.convert(f, "kg") is None
 
 
 def test_value_must_stand_in_the_same_clause_and_passage_on_topic():

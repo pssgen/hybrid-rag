@@ -1,7 +1,7 @@
 """Database tests use the throwaway database from docker-compose.test.yml, never the real one."""
 import os
 
-os.environ["NEO4J_URI"] = os.getenv("TEST_NEO4J_URI", "bolt://127.0.0.1:17689")
+os.environ["NEO4J_URI"] = os.getenv("TEST_NEO4J_URI", "bolt://127.0.0.1:17690")
 os.environ["NEO4J_PASSWORD"] = os.getenv("TEST_NEO4J_PASSWORD", "hybridrag-test")
 
 os.environ["WARM_UP"] = "0"

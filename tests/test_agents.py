@@ -162,6 +162,24 @@ def test_quote_fills_in_for_a_statement_that_failed_its_check(chat, agent, model
     assert a["answerable"] and "designed by Team Marlin" in a["answer"] and any("quoted instead" in s["text"] for s in a["account"]["steps"]) and a["rejected"]
 
 
+def test_true_statement_about_another_property_is_no_answer(chat, agent, model):
+    model(lambda s, u: GOOD if s.startswith(FINDS) else {"queries": []})
+    a = chat(agent())(f"What is the price of the {T} pump?")
+    assert not a["answerable"] and "340" not in a["answer"] and any("does not state what was asked" in r["reason"] for r in a["rejected"])
+
+
+def test_model_may_interpret_a_comparison_but_not_decide_it(client, chat, agent, model):
+    text = "# Lamps\nThe QX1 lamp runs for 31 hours. The QX2 lamp runs for 52 hours.\n"
+    r = client.post("/api/documents", files=[("files", ("lamps.md", text.encode()))], data={"collection": COL}).json()
+    jobs.wait([r[0]["job"]], 60)
+    try:
+        calls = model(lambda s, u: {"property": "running time", "wins": "highest", "things": ["QX1", "QX2"]} if "property this question compares" in s else {"answerable": True, "claims": [{"text": "The QX1 is better.", "source": 1, "quote": "The QX1 lamp runs for 31 hours."}]})
+        a = chat(agent())("Which one is better for a long night, the QX1 or the QX2?")
+        assert a["answer"].startswith("QX2, by 21 hours") and len(a["claims"]) == 2 and not any(s.startswith(FINDS) for s, _ in calls)
+    finally:
+        client.delete(f"/api/documents/{r[0]['id']}")
+
+
 def test_shorten_and_translate_keep_the_sources(chat, agent, model):
     say = chat(agent())
     model(lambda s, u: GOOD if s.startswith(FINDS) else {"reply": "340 Liter pro Minute [1]." if "German" in u else f"{T}: 340 litres per minute [1]."})

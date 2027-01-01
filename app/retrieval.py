@@ -120,6 +120,13 @@ def graph_search(q, k, scope, ents=None):
         RETURN {FIELDS}, paths""", keys=[e["key"] for e in ents], k=k, **scope.params)
 
 
+def mentioning(terms, scope, limit=300):
+    """Every passage that contains one of the terms. Ranking could leave out the one value a comparison lacks."""
+    w = scope.where()
+    return run(f"""MATCH (c:Chunk_{scope.pid}) WHERE {w + " AND " if w else ""}any(t IN $terms WHERE toLower(c.text) CONTAINS t OR toLower(c.heading) CONTAINS t OR toLower(c.title) CONTAINS t)
+                   WITH c, 0.0 AS score ORDER BY c.doc, c.pos LIMIT $k RETURN {FIELDS}""", terms=[t.lower() for t in terms], k=limit, **scope.params)
+
+
 def search(method, q, k, scope, model):
     with span(f"search_{method}", "retrieval", depth=k) as s:
         hits = {"vector": lambda: vector_search(q, k, scope, model), "bm25": lambda: _fulltext("ft", lucene_query(q), k, scope),

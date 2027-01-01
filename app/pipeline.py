@@ -2,10 +2,11 @@
 import contextvars
 import json
 import math
+import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import compare, generation as gen, query as qy, reranking as rr, retrieval as rt, tableqa, verification as ver
+from . import facts, generation as gen, query as qy, reranking as rr, retrieval as rt, tableqa, verification as ver
 from .db import run
 from .entities import entities_in, sentences
 from .indexing import ensure_profile, missing_documents, profile_id
@@ -264,7 +265,7 @@ def _quoted(r, rejected):
     """(short answer, claims) as source sentences, found by the reader without a language model."""
     cfg, q, claims, short = r.cfg, r.answer_q, [], ""
     pieces = []
-    if qy.is_open(q) and r.sufficiency["coverage"] >= 0.3:
+    if qy.is_open(q) and facts.understand(q)["form"] is None and r.sufficiency["coverage"] >= 0.3:
         claims = gen.explain(q, r.ctx)
     for part in [] if qy.is_open(q) else r.parts or [q]:
         sp = gen.read_spans(part, r.ctx, cfg.top_k) if r.parts else r.spans
@@ -283,27 +284,75 @@ def _quoted(r, rejected):
     return short, claims
 
 
+def _from_facts(r, asked, provider):
+    """(short answer, claims, comparison, question) from values stated in the text, without any language model."""
+    with span("read_facts", "generation", form=asked["form"], property=asked["prop"]) as s:
+        scope = rt.Scope(r.cfg.filters, r.pid)
+        words = asked["things"] or [w for w in (asked.get("nounword"),) if w]
+        ids = {h["id"] for h in r.ctx}
+        found = r.ctx + [h for h in rt.mentioning(words, scope) if h["id"] not in ids] if words and (asked["things"] or asked["form"] == "compare") else list(r.ctx)
+        res, used, short = None, [], ""
+        if asked["form"] == "compare":
+            res = facts.compare(asked, found)
+            if "missing" in res and provider == "model" and (again := gen.parse_comparison(r.st, r.q)):
+                asked = {**asked, **again}
+                res = facts.compare(asked, found)
+            used, short = res.get("facts", []), res.get("answer", "")
+        elif asked["prop"] and asked["things"]:
+            used = facts.lookup(asked, found)
+            if used and asked["unit"]:
+                used = [f for f in used if facts.convert(f, asked["unit"])]
+            if used:
+                f = used[0]
+                short = f"{facts.convert(f, asked['unit'])} ({f['shown']})" if asked["unit"] and not re.search(rf"\b{re.escape(asked['unit'])}", f["shown"], re.I) else f["shown"]
+                used = list({g["base"] if g["kind"] != "colour" else g["shown"].lower(): g for g in reversed(used)}.values())[::-1]
+        claims, seen = [], set()
+        for f in used[:8]:
+            h = f["h"]
+            n = next((i for i, x in enumerate(r.ctx, 1) if x["id"] == h["id"]), None)
+            if n is None:
+                r.ctx.append(h)
+                r.chunks.setdefault(h["id"], h)
+                n = len(r.ctx)
+            if (n, f["sentence"]) not in seen:
+                seen.add((n, f["sentence"]))
+                claims.append({"text": f["sentence"], "source": n, "quote": f["sentence"], "span": f["shown"]})
+        s.set(facts=len(used), passages=len(found))
+    if asked["form"] == "value" and len(claims) > 1:  # other sources give another value: that is a conflict, not a second answer
+        r.other_values, claims = claims[1:], claims[:1]
+    return short, claims, res, asked
+
+
 def answer_question(r: Retrieval, provider):
     """-> the answer payload. Only verified claims are ever shown as the answer."""
     st, q = r.st, r.answer_q
     table, claims, short, rejected, method, error = None, [], "", [], provider, None
-    missing, versus = r.sufficiency["missing_identifiers"], None
+    missing, versus, looked = r.sufficiency["missing_identifiers"], None, []
     if r.ctx and not missing:
         table, claims = _table_claims(r)
-        versus = None if table else compare.solve(r.q, r.ctx)
+        asked = facts.understand(r.q if facts.understand(r.q)["form"] == "compare" else q)
+        if not table and asked["form"]:
+            short, claims, versus, asked = _from_facts(r, asked, provider)
+            looked = claims  # found without a model; stands in if the model's own statements fail
         if table:
             short, method = table["answer"], "table"
-        elif versus and "answer" in versus:
-            short, method = versus["answer"], "comparison"
-            claims = [{"text": f["sentence"], "source": f["source"], "quote": f["sentence"], "span": f["shown"]} for f in versus["facts"]]
         elif versus:
-            pass  # one of the two values is not in the documents; the reason is given below
+            method = "comparison"
+        elif claims and provider == "extractive":
+            pass  # the value was read from a clause that states exactly this property
         elif provider == "extractive":
             short, claims = _quoted(r, rejected)
         else:
             claims = gen.llm_answer(st, r.q, r.ctx)
         if not table and claims:
             claims = ver.verify(claims, r.ctx, r.q, st.verify_entailment)
+        if provider == "model" and method == "model":
+            # a true statement that answers something else is not an answer
+            for c in claims:
+                if c["status"] == "verified" and not facts.backed(asked, c, r.ctx[c["source"] - 1]):
+                    c["status"], c["reason"] = "unsupported", "it does not state what was asked"
+            if looked and not any(c["status"] == "verified" for c in claims):
+                claims += [{**c, "method": "quote"} for c in ver.verify(looked, r.ctx, r.q, st.verify_entailment)]
         sure = None if versus else r.spans[0] if r.spans and r.spans[0]["margin"] > 4 and not qy.is_open(q) else None
         told = " ".join(c["text"] for c in claims if c["status"] == "verified").lower()
         if provider == "model" and not table and sure and (not told or any(c["status"] != "verified" for c in claims)) and sure["answer"].lower() not in told:
@@ -316,6 +365,10 @@ def answer_question(r: Retrieval, provider):
                   "chunk": None, "doc": None, "score": 1.0, "similarity": 1.0}] if table and table.get("rival") else []
     if good and not table:
         conflicts = ver.find_conflicts(good, r.pool, r.q, r.model)
+        for c in getattr(r, "other_values", []):
+            h = r.ctx[c["source"] - 1]
+            if c["text"] not in {x["other"] for x in conflicts}:
+                conflicts.append({"claim": good[0]["text"], "claim_source": r.ctx[good[0]["source"] - 1]["title"], "other": c["text"], "title": h["title"], "heading": h["heading"], "page": h["page"], "chunk": h["id"], "doc": h["doc"], "score": 1.0, "similarity": 1.0})
     feats = _features(r, claims, table)
     conf = confidence(feats)
     if conflicts:
@@ -326,13 +379,11 @@ def answer_question(r: Retrieval, provider):
         reason = "No passage matched the question."
     elif versus and "missing" in versus:
         reason = versus["missing"]
-    elif provider == "model" and method == "model" and good and not qy.is_open(q) and not any(qy.fits(r.q, c["text"], c["text"]) for c in good):
-        reason = "The passages mention this, but not what was asked about it."
     elif not claims:
         reason = "No passage states an answer."
     elif not good:
         reason = f"The drafted answer was withheld because {rejected[0]['reason']}."
-    elif not table and r.sufficiency["coverage"] < 0.5 and r.sufficiency["reader_margin"] <= ver.WEAK_COVER_MARGIN:
+    elif not table and not versus and not looked and r.sufficiency["coverage"] < 0.5 and r.sufficiency["reader_margin"] <= ver.WEAK_COVER_MARGIN:
         reason = f"The passages do not mention most of the question ({', '.join(r.sufficiency['missing_terms'][:4])})."
     elif conf < st.min_confidence and not conflicts:
         reason = f"Confidence ({conf:.0%}) is below the minimum ({st.min_confidence:.0%})."

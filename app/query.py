@@ -120,7 +120,7 @@ LOOKS = {
     "date": r"\b(?:1[5-9]|20)\d\d\b|\b" + MONTH + r"\b|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\b\d{1,2}[./]\d{1,2}[./]\d{2,4}\b|\b\d{1,2}:\d{2}\b|\b(?:today|tomorrow|yesterday|spring|summer|autumn|winter|morning|noon|midnight|evening|night)\b|\bafter\b|\bbefore\b|\bonce\b|\bwhen\b",
     "person": r"(?!^(?:the )?[\d€$£])[A-Z][\w'-]+|\b(?:staff|engineers?|employees?|operators?|managers?|officers?|everyone|anyone|nobody|customers?|drivers?|parents?|team|contractor|technicians?)\b",
     "count": r"\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|hundred|thousand|none|no|once|twice|half|dozen|single)\b",
-    "colour": r"\b(?:red|blue|green|yellow|black|white|gr[ae]y|orange|purple|pink|brown|silver|gold|beige|turquoise)\b",
+    "colour": r"\b(?:(?:dark|light|bright|pale|deep|matt?e?|navy|sky|metallic)[ -])?(?:red|blue|green|yellow|black|white|gr[ae]y|orange|purple|pink|brown|silver|gold|beige|turquoise)\b",
     "country": r"\b(?:argentina|australia|austria|bangladesh|belgium|brazil|bulgaria|canada|chile|china|colombia|croatia|czech(?:ia| republic)|denmark|egypt|england|estonia|finland|france|germany|greece|hungary|iceland|india|indonesia|iran|iraq|ireland|israel|italy|japan|kenya|korea|latvia|lithuania|luxembourg|malaysia|mexico|morocco|nepal|netherlands|new zealand|nigeria|norway|pakistan|peru|philippines|poland|portugal|qatar|romania|russia|saudi arabia|scotland|serbia|singapore|slovakia|slovenia|south africa|spain|sri lanka|sweden|switzerland|taiwan|thailand|tunisia|turkey|türkiye|ukraine|emirates|uae|uk|united kingdom|usa?|united states|vietnam|wales)\b",
     "contact": r"@|\d{3,}|\bextension\b|https?:|www\.",
 }
@@ -139,7 +139,7 @@ ASKED = [(r"^(?:who|whom|whose)\b|\bwhich (?:person|employee|engineer)\b|\bwhat 
 BARE = re.compile(r"\b(?:interval|delay|revenue|budget|cost|uptime|margin|rate|range|length|width|height|depth|size)\b", re.I)
 
 
-OPEN = re.compile(r"^(?:how (?!many|much|long|fast|far|old|heavy|often|big|large|high|quickly|soon|tall|wide|deep)|why\b|explain\b|describe\b|tell\b|summari[sz]e\b|what caused\b|what happen)", re.I)
+OPEN = re.compile(r"^(?:how (?:is|are|was|were|do|does|did|can|could|should|would|will|to|come)\b|why\b|explain\b|describe\b|tell\b|summari[sz]e\b|what caused\b|what happen)", re.I)
 
 
 def is_open(q):
@@ -185,15 +185,3 @@ def on_topic(q, passage):
     names = topic_names(q)
     low = passage.lower()
     return not names or any(n.lower() in low for n in names)
-
-
-ATTR = [re.compile(r"^(?:what|which)(?: is| was| are| were|'s) (?:the |a |an )?(.+?) (?:of|for|on) (.+?)\??$", re.I), re.compile(r"^(?:what|which)(?: is| was| are| were|'s) (.+?)(?:'s|’s) (.+?)\??$", re.I)]
-
-
-def attribute(q):
-    """('serial number', 'the K7 lantern') from 'What is the serial number of the K7 lantern?'"""
-    if m := ATTR[0].match(q):
-        return m[1], m[2]
-    if m := ATTR[1].match(q):
-        return m[2], m[1]
-    return None
